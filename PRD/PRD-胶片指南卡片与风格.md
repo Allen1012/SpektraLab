@@ -334,7 +334,7 @@ RFC-030 给彩色胶片做了每款单独的颗粒量之后，两个方案都改
   - Q1：认可。有文案的 32 条改为 `status: approved`，卡片不再显示"文案待确认"。
   - Q5：原样保留。`modern_UI/film_covers/` 和 `Stock.cover` 不删除，也不使用。
   - Q11：留空。Verita 200D 的简介为空，保持 `draft`，卡片不显示简介；它的"电影感"标签由数据推导。
-- **实现位置**：胶片规则抽成纯函数 `FilmParams.choosingFilm(_:in:)`（§10 的风险，A10），`Session.selectFilmStock` 改为调用它；风格写入复用粘贴路径，`pasteLive` / `pasteOffline` 改为委托给 `writeSettingsLive` / `writeSettingsOffline`。功能开关 `FeatureFlags.filmGuide`、`FeatureFlags.styles` 只在 Debug 构建打开。
+- **实现位置**：胶片规则抽成纯函数 `FilmParams.choosingFilm(_:in:)`（§10 的风险，A10），`Session.selectFilmStock` 改为调用它；风格写入复用粘贴路径，`pasteLive` / `pasteOffline` 改为委托给 `writeSettingsLive` / `writeSettingsOffline`。功能开关 `FeatureFlags.filmGuide`、`FeatureFlags.styles` 只在 Debug 构建打开a。
 - **2026-10-13 补充**：
   - 指标已实测（Xcode 27.0），33 款都有数据，见 `modern_UI/stock_traits.json`。测量时打开成色剂（它属于每款胶片的默认效果）；黑白胶片按应用实际发送的方式测：自身颗粒量（`FilmParams.ownGrain`）、单层颗粒模型、2 号相纸滤色。
   - 第一版测量结果与 5 条已认可的文案不符，复查后改了测量方法（饱和度、宽容度、相纸参考胶片三处，见附录 A）。改后反转片的宽容度（5.6～6.8 档）明显小于负片（9.7～12.4 档），与摄影常识一致，所以反转片也显示宽容度。
