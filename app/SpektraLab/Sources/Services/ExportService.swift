@@ -79,6 +79,8 @@ final class ExportService {
         /// Print Layout's sheet (DESIGN 2.5.0 §8.2): each picture laid on one, as `sheet(_:_:layout:)` plans it. Nil: a
         /// file of the picture alone, as every export before 2.5.0.
         var layout: PrintLayout? = nil
+        /// Frozen at Export start. The worker never consults the mutable recipe store.
+        var watermarkPlan: ExportWatermarkPlan? = nil
         var index = 0
         /// Where this batch's files are written. Nil for a batch that writes
         /// none (the snapshot harness's, the simulation's).
@@ -175,6 +177,8 @@ final class ExportService {
     /// A frame's 成片 layers (`AppServices.finishedLayers`), captured into its order at submit: the file is the page's
     /// picture, layers and all (PRD-E). Set by the app's model.
     @ObservationIgnored var finishedLayers: (LibraryFrame) -> FinishedLayers? = { _ in nil }
+    /// The PNG identifiers available at batch start. This makes missing-material diagnostics deterministic.
+    @ObservationIgnored var availableWatermarkMarks: () -> Set<UUID> = { [] }
 
     /// A frame's number among its image's variants (PRD-G §3), for its file's name (`Naming.Context.variant`). Set by
     /// the app's model: the library knows it, a frame does not.
@@ -289,7 +293,9 @@ final class ExportService {
     }
 
     /// `layout` lays each picture on a sheet of its own (Print Layout); nil writes the picture alone, as before 2.5.0.
-    func start(_ frameIDs: [LibraryFrame.ID], recipe: ExportRecipe, sheet layout: PrintLayout? = nil) {
+    /// `watermarkPlan` is copied now, before the asynchronous worker can see later page edits.
+    func start(_ frameIDs: [LibraryFrame.ID], recipe: ExportRecipe, sheet layout: PrintLayout? = nil,
+               watermarkPlan: ExportWatermarkPlan? = nil) {
         // A print size with neither measure makes nothing (the Size page says why): refused here too. A sheet's picture
         // is sized by the sheet, so the recipe's own size is not asked.
         guard preview == nil, !frameIDs.isEmpty, layout != nil || !recipe.isRefused else { return }
@@ -316,7 +322,7 @@ final class ExportService {
         }
         guard !items.isEmpty else { return }
         let folder = wroteFiles ? Self.scratchRoot.appendingPathComponent("\(getpid())-\(UUID().uuidString)", isDirectory: true) : nil
-        batch = Batch(recipe: recipe, items: items, layout: layout?.held, folder: folder)
+        batch = Batch(recipe: recipe, items: items, layout: layout?.held, watermarkPlan: watermarkPlan?.snapshot(), folder: folder)
         worker = Task { [weak self] in await self?.run() }
     }
 
@@ -456,13 +462,16 @@ final class ExportService {
                     setWithoutLUT(i, ref.name)
                 }
                 // Every export bakes Edit's Light, Curve and Colour (design/v5 §3.5): the frame's layer as it stands.
+                let watermarkResolution = ExportWatermarkResolver.resolve(plan: batch?.watermarkPlan, frameID: frame.id,
+                                                                           edit: frame.filmedEdit, isComposite: frame.isComposite,
+                                                                           availableMarks: availableWatermarkMarks())
                 let order = ExportOrder(format: recipe.format, colour: recipe.colour, quality: recipe.quality,
                                         url: folder.appendingPathComponent(item.fileName), metadataFrom: picturesOnly ? nil : source,
                                         adjustments: adjustments,
                                         layers: frame.edit.editPassActs ? finishedLayers(frame) : nil,
                                         printCrop: made.plan.printCrop, gainMap: hdr.map, slideHeadroom: slideHeadroom,
                                         hdrLayout: recipe.hdrLayoutInEffect, ppi: sheet?.plan.ppi ?? made.plan.resolution?.ppi,
-                                        sheet: sheet?.plan)
+                                        sheet: sheet?.plan, watermarkResolution: watermarkResolution)
                 darkroom.prepareExport(job, frame: frame, source: source, isRAW: made.isRAW, plan: made.plan, order: order)
             }
             jobs[job.id] = item.id

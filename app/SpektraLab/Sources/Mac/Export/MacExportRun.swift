@@ -132,12 +132,13 @@ final class MacExportRun {
     /// under way already, no folder for Files, or the service refused it (`ExportService.start`).
     @discardableResult
     func start(_ frames: [LibraryFrame.ID], leftOut: [LeftOut] = [], recipe: ExportRecipe, folder: URL?,
-               exporter: ExportService, sheet layout: PrintLayout? = nil, pictureIDs: Set<MacImage.ID> = []) -> Bool {
+               exporter: ExportService, sheet layout: PrintLayout? = nil, watermarkPlan: ExportWatermarkPlan? = nil,
+               pictureIDs: Set<MacImage.ID> = []) -> Bool {
         // One batch at a time (DESIGN 2.5.0 §5): an export waits for Develop with Defaults, as it waits for another export.
         guard !isRunning, !exporter.isExporting, !MacBatchDevelop.shared.isRunning, !frames.isEmpty else { return false }
         if recipe.destination == .files, folder == nil { return false }
         // Print Layout (DESIGN 2.5.0 §8.2): one sheet a picture, the same batch, lines, Stop and folder as File's.
-        exporter.start(frames, recipe: recipe, sheet: layout)
+        exporter.start(frames, recipe: recipe, sheet: layout, watermarkPlan: watermarkPlan)
         // A refused batch leaves nothing under way: the service says so in its log, the page by its button.
         guard exporter.isExporting, let batch = exporter.batch else { return false }
         self.exporter = exporter

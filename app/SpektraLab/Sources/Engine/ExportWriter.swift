@@ -78,6 +78,8 @@ struct ExportOrder: Equatable, Sendable {
     /// Print Layout (DESIGN 2.5.0 §8.2): the finished picture laid on this sheet (`PrintSheetComposer`) and the sheet
     /// written in its place, SDR, tagged at the sheet's PPI. Nil: the picture alone, as before.
     var sheet: PrintSheetPlan? = nil
+    /// The one frozen answer for export-only watermarks. Nil preserves the exact pre-feature path.
+    var watermarkResolution: ResolvedExportWatermarks? = nil
 }
 
 /// What became of an export job's file.

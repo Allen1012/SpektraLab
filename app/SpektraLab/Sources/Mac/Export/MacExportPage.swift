@@ -173,6 +173,11 @@ private struct MacExportScreen: View {
     @State private var printRecipeID: PrintRecipe.ID?
     /// The preview's guides (never written).
     @State private var guides = true
+    /// First-phase export-only watermark draft. It is copied into the batch at start and never writes FrameEdit.
+    @State private var watermarkMode: ExportWatermarkApplyMode = .off
+    @State private var watermarkRecipeID: WatermarkRecipe.ID?
+    @State private var watermarkPlacements: [WatermarkPlacement] = []
+    @State private var watermarkRecipeName = ""
 
     private var run: MacExportRun { .shared }
     private var frames: [LibraryFrame] { pictures.compactMap { $0.frameID.flatMap { library.frame($0) } } }
@@ -335,6 +340,7 @@ private struct MacExportScreen: View {
             .padding(.horizontal, Theme.Metric.margin)
             .padding(.top, 18)
             .task(id: estimateKey(recipe.wrappedValue)) { await measureEstimate(recipe.wrappedValue) }
+            watermarkControls
             namingAndDestination(recipe)
         }
     }
@@ -344,8 +350,80 @@ private struct MacExportScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             MacPrintLayoutRows(layout: Binding(get: { currentLayout }, set: { layout = $0 }), recipeID: $printRecipeID)
             MacPrintFileRows(recipe: recipe, anyHDR: frames.contains { $0.edit.hdr })
+            watermarkControls
             namingAndDestination(recipe)
         }
+    }
+
+    /// First-phase controls are intentionally batch-wide only. No control here writes a picture edit or creates a per-frame override.
+    private var watermarkControls: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLabel(L("Watermark")).padding(.horizontal, 20).padding(.top, 24)
+            SegmentedSwitch(options: ExportWatermarkApplyMode.allCases, selection: $watermarkMode,
+                            title: \.title, height: 32, track: Theme.card)
+                .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
+                .accessibilityIdentifier("export.watermark.mode")
+            GroupBox(radius: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Menu {
+                        Button(L("No Recipe")) { watermarkRecipeID = nil; watermarkPlacements = []; watermarkRecipeName = "" }
+                        if !model.watermarkRecipes.recipes.isEmpty { Divider() }
+                        ForEach(model.watermarkRecipes.recipes) { recipe in
+                            Button(recipe.name) { chooseWatermarkRecipe(recipe) }
+                        }
+                        if !model.watermarks.marks.isEmpty { Divider() }
+                        ForEach(WatermarkGeometryTemplate.allCases) { template in
+                            Menu(template.title) {
+                                ForEach(model.watermarks.marks) { mark in
+                                    Button(mark.name) { chooseTemplate(template, mark: mark) }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Text(watermarkRecipeID.flatMap { model.watermarkRecipes.recipe($0)?.name } ??
+                                 (watermarkPlacements.isEmpty ? L("Choose a Watermark Recipe") : L("Unsaved Watermark")))
+                            Spacer(); Chevron()
+                        }
+                    }
+                    .buttonStyle(PressStyle(scale: 1))
+                    if watermarkMode != .off && watermarkPlacements.isEmpty {
+                        Note(L("Choose a saved recipe or choose a PNG from a geometry template."))
+                    }
+                    if !watermarkPlacements.isEmpty {
+                        HStack(spacing: 8) {
+                            TextField(L("Watermark Recipe Name"), text: $watermarkRecipeName)
+                            Button(L("Save Recipe")) { saveWatermarkRecipe() }
+                                .disabled(WatermarkRecipe.cleanName(watermarkRecipeName) == nil)
+                        }
+                        .font(Theme.Font.ui(12, .medium))
+                    }
+                }
+                .padding(14)
+            }
+            .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
+        }
+    }
+
+    private func chooseWatermarkRecipe(_ recipe: WatermarkRecipe) {
+        watermarkRecipeID = recipe.id
+        watermarkPlacements = recipe.placements
+        watermarkRecipeName = recipe.name
+    }
+
+    private func chooseTemplate(_ template: WatermarkGeometryTemplate, mark: WatermarkMark) {
+        watermarkRecipeID = nil
+        watermarkPlacements = [template.placement(mark: mark.id, aspect: Double(mark.w) / Double(max(mark.h, 1)))]
+        watermarkRecipeName = template.title
+    }
+
+    private func saveWatermarkRecipe() {
+        guard let saved = model.watermarkRecipes.add(name: watermarkRecipeName, placements: watermarkPlacements) else { return }
+        chooseWatermarkRecipe(saved)
+    }
+
+    private var watermarkPlan: ExportWatermarkPlan {
+        ExportWatermarkPlan(mode: watermarkMode, recipeID: watermarkRecipeID, batchPlacements: watermarkPlacements)
     }
 
     /// Naming, Save to and the note under them: File's, and Print Layout's too.
@@ -613,10 +691,11 @@ private struct MacExportScreen: View {
             let sheet = currentLayout
             model.printRecipes.remember(sheet)
             run.start(frames.map(\.id), leftOut: leftOut, recipe: recipe.forSheet, folder: folder, exporter: exporter, sheet: sheet,
-                      pictureIDs: pictureIDs)
+                      watermarkPlan: watermarkPlan, pictureIDs: pictureIDs)
             return
         }
-        run.start(frames.map(\.id), leftOut: leftOut, recipe: recipe, folder: folder, exporter: exporter, pictureIDs: pictureIDs)
+        run.start(frames.map(\.id), leftOut: leftOut, recipe: recipe, folder: folder, exporter: exporter,
+                  watermarkPlan: watermarkPlan, pictureIDs: pictureIDs)
     }
 
     /// The page lies over a develop page's canvas, or has left it: the frames with a page open on them are told, so

@@ -273,6 +273,7 @@
 		2FCBA8C4A16B2D8A5481CE72 /* MacPairDrop.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacPairDrop.swift; sourceTree = "<group>"; };
 		2FDA04419DAB374C321717FD /* PairLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 180F8E4A85CDF29CCE6FD27B /* PairLayout.swift */; };
 		2FE693940F9BEBB6313D4A94 /* HDRGain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDRGain.swift; sourceTree = "<group>"; };
+		319888B2E8C4BADC9739A25A /* WatermarkRecipeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatermarkRecipeStore.swift; sourceTree = "<group>"; };
 		319B2DF33B5F4932AD0BF40E /* HDRGain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2FE693940F9BEBB6313D4A94 /* HDRGain.swift */; };
 		31C1CEC25050A503E35226DF /* LensLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LensLibrary.swift; sourceTree = "<group>"; };
 		320FC43BB3A5612D4F63D6D6 /* WindowLayoutRule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01E29EBC5303F94364138738 /* WindowLayoutRule.swift */; };
@@ -350,6 +351,7 @@
 				E45EFD95B503E9EBF93999E9 /* Stock.swift */,
 				F154C6E8C9F0FCEB3736F12A /* Supporters.swift */,
 				7118AA9831CD52A358BE6C08 /* Watermark.swift */,
+				83852A584C910F8D767EC8B5 /* WatermarkRecipe.swift */,
 			);
 			path = Model;
 			sourceTree = "<group>";
@@ -551,7 +553,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 202612261515;
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = ("$(PROJECT_DIR)/../../engine/include");
@@ -565,7 +567,7 @@
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
 				MARKETING_VERSION = 2.5.0;
 				OTHER_LDFLAGS = ("$(inherited)", "-lsqlite3");
-				PRODUCT_BUNDLE_IDENTIFIER = com.spektralab.mac;
+				PRODUCT_BUNDLE_IDENTIFIER = com.spektralab.mac.local;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SPK_COMMIT = "";
 				SPK_UPDATE_FEED_URL = "https://spektralab.app/updates/mac.json";
@@ -579,6 +581,7 @@
 			};
 			name = Debug;
 		};
+		53A90C2828F3CD3CFCDE73B1 /* WatermarkRecipeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 319888B2E8C4BADC9739A25A /* WatermarkRecipeStore.swift */; };
 		53B3241373AB4016E8C0D18E /* StockGridPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C576F98A4B95B41F1E912C27 /* StockGridPanel.swift */; };
 		53BA58019251248590395073 /* RemovalWords.swift in Sources */ = {isa = PBXBuildFile; fileRef = 42B236436D38BA2CD30190B4 /* RemovalWords.swift */; };
 		53CC1B28785C9CABAF2F77C2 /* Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sheets.swift; sourceTree = "<group>"; };
@@ -1053,6 +1056,7 @@
 				7CBAFCB92B9FCC1AB0ADDE03 /* Stock.swift */,
 				37C292D2FE3F407F8C4FB677 /* Supporters.swift */,
 				79CE6CF1CB7C8318F632E534 /* Watermark.swift */,
+				A8BE6BC3B1ECBE0FBCE93E8B /* WatermarkRecipe.swift */,
 				409A72DFCB795B8530270414 /* CostModel.swift */,
 				15A16AEBDB7879A3320E30EA /* DevelopEngine.swift */,
 				33375B2E462E6FE9235829BE /* DevicePolicy.swift */,
@@ -1107,6 +1111,7 @@
 				718BE959984B4B59D1BB5254 /* StripSource.swift */,
 				617FDEB7B98A3238E31D5531 /* ThumbnailStore.swift */,
 				A6CB5F773280E9A8A0AA89B6 /* UpdateCheck.swift */,
+				53A90C2828F3CD3CFCDE73B1 /* WatermarkRecipeStore.swift */,
 				878FC0EE300F2ABA05D2360E /* WatermarkShelf.swift */,
 				C1FBF9117C4442ADFDDA401A /* WatermarkStore.swift */,
 				00B47E6BF16737FF9D61497D /* WorkingCopies.swift */,
@@ -1355,6 +1360,7 @@
 		81B876A5D0C7EED692836B18 /* FilmLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmLayout.swift; sourceTree = "<group>"; };
 		81B989948C15D30A71BE44ED /* MacSavePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B707CACFA39BD7C5F1C38922 /* MacSavePanel.swift */; };
 		830B2710B4076FBC2AB5B287 /* ExportPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportPlan.swift; sourceTree = "<group>"; };
+		83852A584C910F8D767EC8B5 /* WatermarkRecipe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatermarkRecipe.swift; sourceTree = "<group>"; };
 		83BA2DE92CE25E5EE3B4A64D /* RepairDetect.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RepairDetect.swift; sourceTree = "<group>"; };
 		83C362294C3339C8848BC9B5 /* AppServices+DoubleDarkroom.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "AppServices+DoubleDarkroom.swift"; sourceTree = "<group>"; };
 		83CAF441508B705CD27BE8D8 /* StockPreviewGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StockPreviewGrid.swift; sourceTree = "<group>"; };
@@ -1741,6 +1747,7 @@
 		A81F05AFB73E67F1614E3493 /* LightTableFrames.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57E6BB68B29F073A6086A189 /* LightTableFrames.swift */; };
 		A85A7540D5D8A56B037F9E0D /* MacRelink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRelink.swift; sourceTree = "<group>"; };
 		A89D571209E2B5484684F97F /* HSLPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HSLPanel.swift; sourceTree = "<group>"; };
+		A8BE6BC3B1ECBE0FBCE93E8B /* WatermarkRecipe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83852A584C910F8D767EC8B5 /* WatermarkRecipe.swift */; };
 		A8FB9131409705573B551C8C /* MacLibraryGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 043BB7142F2099DF7105656A /* MacLibraryGrid.swift */; };
 		A9012353AFD6A66EB75D4BE2 /* Sources */ = {
 			isa = PBXGroup;
@@ -1929,7 +1936,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 202612261515;
+				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = ("$(PROJECT_DIR)/../../engine/include");
@@ -1943,7 +1950,7 @@
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks");
 				MARKETING_VERSION = 2.5.0;
 				OTHER_LDFLAGS = ("$(inherited)", "-lsqlite3");
-				PRODUCT_BUNDLE_IDENTIFIER = com.spektralab.mac;
+				PRODUCT_BUNDLE_IDENTIFIER = com.spektralab.mac.local;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SPK_COMMIT = "";
 				SPK_UPDATE_FEED_URL = "https://spektralab.app/updates/mac.json";
@@ -2375,6 +2382,7 @@
 				84A85FBE4CB83C62A52F8729 /* StripSource.swift */,
 				524906E579F01B81BDD196E4 /* ThumbnailStore.swift */,
 				C30D38BF4C37498062174B5C /* UpdateCheck.swift */,
+				319888B2E8C4BADC9739A25A /* WatermarkRecipeStore.swift */,
 				5667F524E62B2741299C5AF2 /* WatermarkShelf.swift */,
 				C19C799E4E7CEF6C68413936 /* WatermarkStore.swift */,
 				63CD3E70E698C9644CFB51EA /* WorkingCopies.swift */,

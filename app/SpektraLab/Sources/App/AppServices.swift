@@ -21,6 +21,8 @@ final class AppServices {
     let editPresets: EditPresetStore
     /// 水印's library: the person's PNGs (`WatermarkStore`, Settings › Watermarks).
     let watermarks: WatermarkStore
+    /// Reusable export-only watermark recipes, kept apart from source-picture edits.
+    let watermarkRecipes: WatermarkRecipeStore
     /// The app's side of the engine: which one runs, and what a job hands it.
     let darkroom: EngineRouter
     let engine: any DevelopEngine
@@ -123,6 +125,7 @@ final class AppServices {
         // 水印's library (PRD-8 §4.1): `<root>/Watermarks` where the library is kept; a test's, the drawings' and the
         // snapshot harness's are a scratch folder of their own, gone with the run.
         watermarks = WatermarkStore(folder: realLibrary && persists ? WatermarkStore.folder(in: ImportService.root) : nil)
+        watermarkRecipes = WatermarkRecipeStore(url: realLibrary && persists ? ImportService.root.appendingPathComponent(WatermarkRecipeStore.fileName) : nil)
         settings = AppSettings(defaults: persists ? defaults : nil)
         // A LibRaw decode that fell back to Core Image's says so in the log (Settings' RAW decoder, `LibRawDecode`).
         LibRawDecode.report = { message, fields in Log.warn(.engine, message, fields) }
@@ -181,6 +184,7 @@ final class AppServices {
         HDRRendition.heldUnderMarks = { WatermarkComposite.planeHold(for: $0) }
         LensLibrary.shared.changed = { [weak self] in self?.lensDatabaseChanged() }
         exporter.finishedLayers = { [weak self] frame in self?.finishedLayers(frame) }
+        exporter.availableWatermarkMarks = { [watermarks] in Set(watermarks.marks.map(\.id)) }
         exporter.cropIsFrame = { [settings] in settings.cropRemapsFrame }
         exporter.variantNumber = { [weak self] id in self?.macLibrary.variantNumber(of: id) }
         darkroom.originals = originals

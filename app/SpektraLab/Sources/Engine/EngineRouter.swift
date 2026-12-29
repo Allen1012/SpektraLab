@@ -1195,9 +1195,11 @@ final class EngineRouter {
             guard !piece.pictures.isEmpty,
                   let shape = double.pieceFrame(double.framed(frames), look: edit, longEdge: plan.decodeLongEdge) else { return false }
             let wire = wire(double, item: frame, frames: frames, look: edit, longEdge: job.tier == .full ? nil : plan.decodeLongEdge)
-            guard hand(host, job, EngineHost.Request(frameID: frame.id, source: source, isRAW: false, decode: DecodeSettings(),
-                                                     longEdge: plan.decodeLongEdge, cut: nil, wire: wire, turnsAfter: shape.turnsAfter,
-                                                     stamp: "", purpose: .export(order), piece: piece)) else { return false }
+            var request = EngineHost.Request(frameID: frame.id, source: source, isRAW: false, decode: DecodeSettings(),
+                                                 longEdge: plan.decodeLongEdge, cut: nil, wire: wire, turnsAfter: shape.turnsAfter,
+                                                 stamp: "", purpose: .export(order), piece: piece)
+            request.watermarks = order.watermarkResolution?.finishedMarks ?? []
+            guard hand(host, job, request) else { return false }
             note(job, piece: piece, frames: frames)
             return true
         }
@@ -1213,6 +1215,7 @@ final class EngineRouter {
                                              longEdge: plan.decodeLongEdge, cut: nil, wire: wire, turnsAfter: 0,
                                              stamp: "", purpose: .export(order), piece: piece,
                                              layers: layers(pair, piece: piece, look: edit))
+            request.watermarks = order.watermarkResolution?.finishedMarks ?? []
             // Enable HDR: the map's curve is the session's that prints the pair (never rendered twice: no slide rendition).
             if order.gainMap { request.hdrCurve = HDRSessionCurve.request(for: edit) }
             guard hand(host, job, request) else { return false }
@@ -1237,16 +1240,16 @@ final class EngineRouter {
             request.hdrCurve = HDRSessionCurve.request(for: edit)
             if let headroom = order.slideHeadroom, HDRGain.isSlide(edit) { request.slideHDR = HDRGain.rendition(for: edit, headroom: headroom) }
         }
-        // The page's zoom may have kept this very render (`FullRender`): then it is the export's — not with a map,
-        // whose curve (or second rendition) needs the session a kept render has not.
-        if job.tier == .full, !order.gainMap { request.fullRender = fullAsk(frame, plan: plan, source: source, isRAW: isRAW, lens: request.lens) }
+        // A frozen export-watermark result is the only source for both original and export-only marks.
+        // In replace mode it has no base marks and forbids a cache that may already contain them.
+        let resolvedWatermarks = order.watermarkResolution
+        if job.tier == .full, !order.gainMap, resolvedWatermarks?.allowsFullRenderCache != false {
+            request.fullRender = fullAsk(frame, plan: plan, source: source, isRAW: isRAW, lens: request.lens)
+        }
         if !edit.appliesFilm { request.digital = plan.cut ?? (plan.engineCuts ? edit.geometry : .default) }
         request.plate = plateAsk(frame, edit: edit, longEdge: job.tier == .full ? nil : plan.decodeLongEdge, decode: plan.decodeLongEdge, cut: plan.cut)
-        // 水印's 成片 marks, laid over the finished picture last (`WatermarkRules.finished`: a single photograph's own;
-        // a pair's and a double's requests above carry none).
-        request.watermarks = WatermarkRules.finished(edit, isComposite: frame.isComposite)
-        // And its 底片 marks, laid into the export's own decode, in place, before the engine (`EngineHost.decode`).
-        request.base = WatermarkComposite.Base(edit, isComposite: frame.isComposite)
+        request.watermarks = resolvedWatermarks?.finishedMarks ?? WatermarkRules.finished(edit, isComposite: frame.isComposite)
+        request.base = resolvedWatermarks?.sourcePolicy == .suppress ? nil : WatermarkComposite.Base(edit, isComposite: frame.isComposite)
         // 修复's repairs, healed into the export's own decode, in place, before its marks.
         request.repair = repairAsk(frame, edit: edit, longEdge: plan.decodeLongEdge, cut: plan.cut)
         guard hand(host, job, request) else { return false }

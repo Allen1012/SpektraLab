@@ -558,6 +558,46 @@ func historyChecks(_ c: inout Checker) {
     }
 }
 
+func exportRecipeChecks(_ c: inout Checker) {
+    let first = UUID(), second = UUID(), third = UUID(), fourth = UUID(), gone = UUID(), frameID = UUID()
+    func mark(_ id: UUID) -> WatermarkPlacement { WatermarkPlacement(mark: id, dx: 0.1, dy: 0.1, size: 0.2) }
+    let valid = [mark(first)]
+    c.expect(WatermarkRecipe(name: "Right", placements: valid) != nil, "a one-layer finished watermark recipe is complete")
+    c.expect(WatermarkRecipe(name: "", placements: valid) == nil, "a blank watermark recipe name is refused")
+    c.expect(WatermarkRecipe(name: "many", placements: [mark(first), mark(second), mark(third), mark(fourth), mark(gone)]) == nil,
+             "a recipe never holds more than four layers")
+
+    let template = WatermarkGeometryTemplate.bottomRight.placement(mark: first, aspect: 2)
+    c.expect(template.mark == first && template.stage == .full && template.anchor == .br,
+             "a geometry template becomes a finished placement only after a PNG identifier is supplied")
+
+    var original = FrameEdit()
+    var base = mark(first); base.stage = .base
+    original.watermarks = [mark(second), base]
+    let plan = ExportWatermarkPlan(mode: .append, batchPlacements: [mark(third), mark(gone)])
+    let appended = ExportWatermarkResolver.resolve(plan: plan, frameID: frameID, edit: original, isComposite: false,
+                                                    availableMarks: [first, second, third])
+    c.expect(appended.sourcePolicy == .original && appended.finishedMarks.map(\.mark) == [second, third]
+             && appended.missingMarks == [gone], "append keeps original finished marks and filters a missing export PNG")
+
+    let replacement = ExportWatermarkPlan(mode: .replace, batchPlacements: [mark(third)])
+    let replaced = ExportWatermarkResolver.resolve(plan: replacement, frameID: frameID, edit: original, isComposite: false,
+                                                    availableMarks: [first, second, third])
+    c.expect(replaced.sourcePolicy == .suppress && replaced.finishedMarks.map(\.mark) == [third]
+             && !replaced.allowsFullRenderCache, "replace suppresses original base and finished marks and rejects a cached base image")
+
+    let off = ExportWatermarkResolver.resolve(plan: ExportWatermarkPlan(), frameID: frameID, edit: original, isComposite: false,
+                                              availableMarks: [first, second, third])
+    c.expect(off.sourcePolicy == .original && off.finishedMarks.map(\.mark) == [second], "off is the original watermark behaviour")
+
+    var mutable = ExportWatermarkPlan(mode: .append, batchPlacements: [mark(third)])
+    let snapshot = mutable.snapshot()
+    mutable.batchPlacements = [mark(fourth)]
+    c.expect(snapshot.exportPlacements(for: frameID).map(\.mark) == [third]
+             && mutable.exportPlacements(for: frameID).map(\.mark) == [fourth], "a batch snapshot is insulated from later page-draft changes")
+    c.expect(original.watermarks.map(\.mark) == [second, first], "resolving an export plan never writes source-picture watermarks")
+}
+
 @main
 enum Main {
     @MainActor static func main() {
@@ -569,6 +609,7 @@ enum Main {
             listChecks(&c)
             geometryChecks(&c, r)
             ruleChecks(&c, r)
+            exportRecipeChecks(&c)
             gestureChecks(&c, r)
             historyChecks(&c)
             return c
