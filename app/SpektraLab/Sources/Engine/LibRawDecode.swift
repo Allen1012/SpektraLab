@@ -163,6 +163,16 @@ enum LibRawDecode {
             image = image.cropped(to: band).transformed(by: .init(translationX: -band.minX, y: -band.minY))
             size = (apple.width, apple.height)
         }
+        // A file that states its frame's size and not its place (a DSC-RX100M5's ARW: `inset_crops` 5472 × 3648 at
+        // 0xFFFF), which the helper then leaves whole, 5496 × 3672: past the few pixels below, so every develop was refused
+        // ("decoded 3840x2566 exceeds the priced open 3840x2560") and the canvas kept the picture before it (public #215).
+        if let apple = frame, reply["crop"].flatMap({ $0 as? [String: Any] })?["applied"] as? Bool == false,
+           abs(apple.width - size.width) > 4 || abs(apple.height - size.height) > 4,
+           let sizes = (try? run(["probe", url.path]))?["sizes"] as? [String: Any],
+           let place = middle(sizes, apple: (apple.width, apple.height), whole: size) {
+            image = image.cropped(to: place).transformed(by: .init(translationX: -place.minX, y: -place.minY))
+            size = (apple.width, apple.height)
+        }
         if let apple = frame.map({ (width: $0.width, height: $0.height) }), apple != size,
            abs(apple.width - size.width) <= 4, abs(apple.height - size.height) <= 4 {
             image = image.clampedToExtent().cropped(to: CGRect(x: 0, y: 0, width: apple.width, height: apple.height))
@@ -178,20 +188,52 @@ enum LibRawDecode {
                        baseline: baseline)
     }
 
-    /// Core Image's frame of `url` (its output's extent: no pixels are decoded) and its baseline exposure, kept by path;
-    /// nil where Core Image cannot open it.
+    /// Where Core Image's frame lies in LibRaw's `whole` one, for a file whose stated frame (the probe's `inset_crops`) has a
+    /// size and no place: the middle. Nil unless the size stated is Core Image's, turned or not, and lies inside. Measured
+    /// 2026-12-24 on the two RX100M5 files of #215, LibRaw's pixels against Core Image's at six places each: 12, 12, which is
+    /// the middle, and the place other Sony files state (an A7 III's: 12, 12).
+    static func middle(_ sizes: [String: Any], apple: (width: Int, height: Int), whole: (width: Int, height: Int)) -> CGRect? {
+        guard let crop = (sizes["inset_crops"] as? [[Double]])?.first, crop.count == 4, crop[0] == 0xFFFF,
+              (Int(crop[2]), Int(crop[3])) == apple || (Int(crop[3]), Int(crop[2])) == apple,
+              apple.width > 0, apple.height > 0, whole.width >= apple.width, whole.height >= apple.height else { return nil }
+        return CGRect(x: (whole.width - apple.width) / 2, y: (whole.height - apple.height) / 2, width: apple.width, height: apple.height)
+    }
+
+    private struct AppleFrameVersion: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let generation: Data?
+    }
+
+    private static func appleFrameVersion(_ url: URL) -> AppleFrameVersion? {
+        var info = stat()
+        guard stat(url.path, &info) == 0 else { return nil }
+        // A reused URL can carry resource values from before the write.
+        let fresh = URL(fileURLWithPath: url.path)
+        let values = try? fresh.resourceValues(forKeys: [.generationIdentifierKey])
+        return AppleFrameVersion(device: info.st_dev, inode: info.st_ino,
+                                 generation: values?.generationIdentifier as? Data)
+    }
+
+    /// Core Image's output extent and baseline exposure. Keep the last known frame for an offline
+    /// original. Online, a path (even with the same file number, size and mtime) can hold a new RAW.
     static func appleFrame(_ url: URL) -> (width: Int, height: Int, baseline: Double)? {
         let key = url.standardizedFileURL.path
-        if let kept = appleFrames.withLock({ $0[key] }) { return kept }
+        guard let version = appleFrameVersion(url) else { return appleFrames.withLock { $0[key]?.frame } }
+        // On volumes without generations (e.g. exFAT), read the header again.
+        if version.generation != nil, let kept = appleFrames.withLock({ $0[key] }), kept.version == version {
+            return kept.frame
+        }
         guard let filter = CIRAWFilter(imageURL: url), let extent = filter.outputImage?.extent.integral, extent.width > 0
         else { return nil }
         let baseline = Double(filter.baselineExposure)
         let frame = (width: Int(extent.width), height: Int(extent.height), baseline: baseline.isFinite ? baseline : 0)
-        appleFrames.withLock { $0[key] = frame }
+        guard appleFrameVersion(url) == version else { return nil }
+        appleFrames.withLock { $0[key] = (version, frame) }
         return frame
     }
     static func appleSize(_ url: URL) -> (width: Int, height: Int)? { appleFrame(url).map { ($0.width, $0.height) } }
-    private static let appleFrames = Locked<[String: (width: Int, height: Int, baseline: Double)]>([:])
+    private static let appleFrames = Locked<[String: (version: AppleFrameVersion, frame: (width: Int, height: Int, baseline: Double))]>([:])
 
     /// The frame `decoded` makes of `url`, for a file Apple cannot size (`ImportService.rawSize`, public PR #161): asked of
     /// the helper's `probe` (LibRaw opens the file and reads its sizes; nothing is unpacked), never of a decode. A frame is

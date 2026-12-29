@@ -458,6 +458,28 @@ func gpuNewSteps(_ c: Checks) {
 }
 
 func model(_ c: Checks) {
+    var wheels = ColorBalance()
+    c.expect(!wheels.canSwapTints, "identical tints have nothing to exchange")
+    wheels.master = ColorZone(hue: 40, saturation: 0.1, luminance: 0.2)
+    wheels.midtones = ColorZone(hue: 120, saturation: 0.4, luminance: -0.1)
+    wheels.shadows = ColorZone(hue: 213, saturation: 0.7, luminance: -0.3)
+    wheels.highlights = ColorZone(hue: 31, saturation: 0.2, luminance: 0.6)
+    let originalWheels = wheels
+    c.expect(wheels.canSwapTints, "two distinct tints can be exchanged")
+    wheels.swapTints()
+    c.expect(wheels.shadows == ColorZone(hue: 31, saturation: 0.2, luminance: -0.3)
+        && wheels.highlights == ColorZone(hue: 213, saturation: 0.7, luminance: 0.6)
+        && wheels.master == originalWheels.master && wheels.midtones == originalWheels.midtones,
+        "only shadow and highlight hue and saturation travel together")
+    wheels.swapTints()
+    c.expect(wheels == originalWheels, "swapping twice restores all four wheels exactly")
+    wheels.highlights = ColorZone(hue: 213, saturation: 0, luminance: 0.6)
+    c.expect(wheels.canSwapTints, "a single tint can move to the other end")
+    wheels.swapTints()
+    c.expect(wheels.shadows.saturation == 0 && wheels.highlights.saturation == 0.7, "one-sided tint moved")
+    wheels.highlights.saturation = 0
+    c.expect(!wheels.canSwapTints, "luminance alone does not enable a swap")
+
     // The block the shader reads, field by field (a float3 is 16 bytes in both languages).
     typealias U = Layer2Uniforms
     let offsets: [(PartialKeyPath<U>, Int, String)] = [
@@ -784,11 +806,21 @@ func codable(_ c: Checks) {
     moved.adjustments = a
     c.expect(moved.params == FrameEdit.default.params && moved.params.delta(from: FrameEdit.default.params).layers.isEmpty,
              "moving Layer 2 moves none of the engine's settings")
-    c.expect(moved.changedText == "Light · Curve · Colour · LUT", "Info's Changed row names the tools (\(moved.changedText))")
+    // The LUT's word only while LUTs are offered (`FeatureFlags.luts`, off in 2.5.0: DESIGN §18).
+    c.expect(moved.changedText == "Light · Curve · Colour", "Info's Changed row names the tools (\(moved.changedText))")
+    FeatureFlags.luts = true
+    c.expect(moved.changedText == "Light · Curve · Colour · LUT", "and the LUT with them while LUTs are offered (\(moved.changedText))")
+    FeatureFlags.luts = false
 }
 
 func clipboard(_ c: Checks) {
-    c.expect(ClipboardGroup.offered.suffix(4) == [.light, .curve, .colour, .lut], "Copy Settings offers Light, Curve, Colour and LUT, last")
+    // The LUT's group only while LUTs are offered (`FeatureFlags.luts`, off in 2.5.0: DESIGN §18).
+    c.expect(ClipboardGroup.offered.suffix(3) == [.light, .curve, .colour], "Copy Settings offers Light, Curve and Colour, last")
+    c.expect(!AdjustTool.lut.isOffered && AdjustTool.allCases.filter(\.isOffered) == AdjustTool.stripCases, "Edit's column lists every tool but the LUT")
+    FeatureFlags.luts = true
+    c.expect(ClipboardGroup.offered.suffix(4) == [.light, .curve, .colour, .lut], "and with LUTs offered, LUT after them")
+    c.expect(AdjustTool.allCases.allSatisfy(\.isOffered), "and the column lists the LUT's tool")
+    FeatureFlags.luts = false
     c.expect(ClipboardGroup.defaultSelection.isSuperset(of: [.light, .curve, .colour]), "ticked when the sheet opens")
     var source = FrameEdit.default
     source.adjustments = everything()

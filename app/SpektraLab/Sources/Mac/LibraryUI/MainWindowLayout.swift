@@ -288,7 +288,8 @@ struct MainWindowLayout: View {
     }
 
     /// The mode's content: the library page (mounted always, hidden under 冲洗/编辑), and the develop page
-    /// over it while a develop is on the path. No transition: the swap is the frame it happens in.
+    /// over it while a develop is on the path. No transition: the swap is the frame it happens in. Nor any other
+    /// animation inside either but a rail's in 冲洗/编辑 (`Transaction.railMoves`).
     @ViewBuilder private func content(_ develop: Route?) -> some View {
         ZStack {
             LibraryScreen()
@@ -300,7 +301,7 @@ struct MainWindowLayout: View {
                     .id(develop)
             }
         }
-        .transaction { $0.animation = nil }
+        .transaction { if !$0.railMoves { $0.animation = nil } }
     }
 
     /// Shell bindings are off under fields, presentations, stacked pages and inline crop.
@@ -317,7 +318,7 @@ struct MainWindowLayout: View {
         let free = shortcutsFree
         let dev = MacShellPath.develop(router.path) != nil ? bar.develop : nil
         MacShortcutButton(.grid, enabled: free) { MacLibraryGo.fullGrid(model: model) }
-        MacShortcutButton(.browser, enabled: free) { browser.viewerShown.toggle() }
+        MacShortcutButton(.browser, enabled: free) { CanvasMotion.rail(dev == nil ? nil : CanvasMotion.browser, page: dev != nil) { browser.viewerShown.toggle() } }
         MacShortcutButton(.column, enabled: free) {
             if let dev { dev.toggleColumn() } else { browser.sidebarShown.toggle() }
         }
@@ -381,7 +382,7 @@ struct MainWindowLayout: View {
             MacVariantActions.shared.perform(.clone, MacVariantActions.menuCells(model), model: model)
         }
         MacShortcutButton(.fullScreen, enabled: free) {
-            guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first?.keyWindow,
+            guard let window = MacWindow.main?.keyWindow,
                   let ns = MacDisplay.nsWindow(for: window) else { return }
             ns.perform(NSSelectorFromString("toggleFullScreen:"), with: nil)
         }
@@ -406,9 +407,8 @@ struct MainWindowLayout: View {
             HiddenKeyEquivalent(title: MacWords.rating(r), key: KeyEquivalent(Character(String(r))), enabled: free) {
                 let ids = rows.filter { browser.selection.contains($0.id) }.map(\.id)
                 guard !ids.isEmpty, store.selectedSource?.isHelperBacked == true else { return }
-                Task {
-                    do { try await store.setRating(r, for: ids) } catch { actions.refusal = error.localizedDescription }
-                }
+                if model.settings.advanceAfterRating && MacAppKitEdit.isKeyRepeat { return }
+                actions.rate(r, ids: ids, model: model)
             }
         }
     }
@@ -690,6 +690,12 @@ final class MacKeyFocus {
     /// used the wide test (`isEditingText`). The window's own anchor takes no text and is never one.
     static var editingField: UIView? {
         guard let r = UIResponder.spkFirstResponder, !(r is MacKeyAnchor) else { return nil }
+        // Selectable Info text also implements UITextInput. Only exclude an explicitly
+        // read-only interaction. Real selections still go through MacEditCommands.copier.
+        if let view = r as? UIView, r is UITextInput, !(r is UITextField), !(r is UITextView) {
+            let modes = view.interactions.compactMap { ($0 as? UITextInteraction)?.textInteractionMode }
+            if modes.contains(.nonEditable), !modes.contains(.editable) { return nil }
+        }
         return (r is UITextField || r is UITextView || r is UITextInput) ? r as? UIView : nil
     }
 
@@ -838,6 +844,21 @@ enum MacSpaceKey {
         if let keyState { return keyState(0, spaceKeyCode) }
         return GCKeyboard.coalesced?.keyboardInput?.button(forKeyCode: .spacebar)?.isPressed
     }
+
+    /// The bar is down, and the page took it.
+    static var held: Bool {
+        #if DEBUG
+        if heldByCheck { return true }
+        #endif
+        return watching != nil
+    }
+    #if DEBUG
+    /// `--canvas-motion-check`: the bar held, as no posted key can hold it (its release is read off the system's key state).
+    static var heldByCheck = false
+    #endif
+    /// A drag under the bar pans a picture whose own drag is a tool's (`DevelopCanvas.spacePans`): the develop is back
+    /// under the hand for the rest of the press, as the bar's coming up would put it back.
+    static func pans() { if held { _ = MacShellBar.shared.develop?.space(.up) } }
 
     static func pressed(_ dev: MacDevelopBar) {
         // A press already watched: this is its auto-repeat.

@@ -199,6 +199,24 @@ enum MacVariantCheck {
             await store.select(collection: store.tree.defaultSelection)
             cells = cellsOf(store, name)
 
+            // A manual round trip cancels a queued rating even when the original cell is selected again.
+            let browser = MacLibraryBrowser.shared, actions = MacLibraryActions.shared
+            let advance = model.settings.advanceAfterRating
+            model.settings.advanceAfterRating = true
+            browser.click(cells[0].id, command: false, shift: false, in: store.images)
+            actions.rate(2, ids: [cells[0].id], model: model)
+            actions.rate(4, ids: [cells[0].id], model: model)
+            browser.click(cells[1].id, command: false, shift: false, in: store.images)
+            browser.click(cells[0].id, command: false, shift: false, in: store.images)
+            let stopped = await wait(5) { !actions.advancingRating }
+            r.check(stopped && browser.selection == [cells[0].id] && cellsOf(store, name).map(\.rating) == [2, 0],
+                    "6.5 reselecting the first variant keeps its rating without rating the second")
+            actions.rate(0, ids: [cells[0].id], model: model)
+            let moved = await wait(5) { !actions.advancingRating }
+            r.check(moved && browser.selection == [cells[1].id] && cellsOf(store, name).map(\.rating) == [0, 0],
+                    "6.5 clearing the rating advances to the next variant")
+            model.settings.advanceAfterRating = advance
+
             // B. §6.5: the second variant rated.
             try await store.setRating(4, for: [cells[1].id])
             let d = try await store.detail(of: cells[1].id)
@@ -283,6 +301,19 @@ enum MacVariantCheck {
                                          steps: await steps(model, id), file: name))
             }
             r.check(made.frames.count == 3, "three frames of the file to find again after a relaunch (\(made.frames.count))")
+
+            // A confirmation may outlive its source. The refusal must not cost the frame or its history.
+            if let saved = made.frames.first(where: { $0.steps > 0 }), let frame = library.frame(saved.id) {
+                let stale = CatalogSourcesStore.row(frame, source: UUID())
+                let actions = MacLibraryActions()
+                actions.removeFromSpektraLab([stale], frames: [saved.id], store: store)
+                r.check(actions.confirmingRemoval, "removing an edited picture asks first")
+                actions.remove(model, library)
+                r.check(await wait(5) { actions.refusal != nil }, "an unavailable source refuses the removal")
+                let kept = await steps(model, saved.id)
+                r.check(library.frame(saved.id)?.edit == frame.edit && saved.steps > 0 && kept == saved.steps,
+                        "a failed move to the catalog's Trash keeps the edit and history")
+            } else { r.check(false, "an edited frame for the failed removal") }
 
             // F. Deleting a primary variant whose frame is the file's own (no variant: joined by path) must not take
             // another catalog's edit of that file; where no other catalog lists the file, the frame goes as before.

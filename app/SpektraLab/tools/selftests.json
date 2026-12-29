@@ -6,6 +6,47 @@
    "run": "bash \"$here/tools/quick_fixes_check.sh\""
   },
   {
+   "id": "glass_picture_check",
+   "build": [
+    "-O",
+    "-parse-as-library",
+    "$src/Model/Format.swift",
+    "$src/Model/Localization.swift",
+    "$src/Model/FeatureFlags.swift",
+    "$src/Model/FilmParams.swift",
+    "$src/Model/FrameEdit.swift",
+    "$src/Model/Watermark.swift",
+    "$src/Model/LocalLayers.swift",
+    "$src/Model/Adjustments.swift",
+    "$src/Model/CurveMath.swift",
+    "$src/Model/Geometry.swift",
+    "$src/Model/FilmEdge.swift",
+    "$src/Model/LensEdge.swift",
+    "$src/Model/SettingsClipboard.swift",
+    "$src/Model/Stock.swift",
+    "$src/Engine/HDRMath.swift",
+    "$src/Engine/HDRGrainGain.swift",
+    "$src/Engine/PictureMemory.swift",
+    "$src/Engine/HDRRendition.swift",
+    "$src/Engine/HDRLook.swift",
+    "$src/Engine/HDRGainMap.swift",
+    "$src/Engine/HDRSessionCurve.swift",
+    "$src/Engine/HDRGain.swift",
+    "$src/Model/ExportRecipe.swift",
+    "$here/tools/glass_picture_check.swift",
+    "-o",
+    "$out/glass_picture_check"
+   ],
+   "run": "\"$out/glass_picture_check\" && ! \"$out/glass_picture_check\" --break > /dev/null",
+   "component": "develop"
+  },
+  {
+   "id": "canvas_motion_selftest",
+   "run": "bash \"$here/tools/canvas_motion_selftest.sh\"",
+   "weight": 10,
+   "component": "develop"
+  },
+  {
    "id": "exposure_selftest",
    "run": "bash \"$here/tools/exposure_selftest.sh\"",
    "weight": 10
@@ -13,17 +54,26 @@
   {
    "id": "lens_profile_selftest",
    "run": "bash \"$here/tools/lens_profile_selftest.sh\"",
-   "weight": 90
+   "weight": 90,
+   "reads": [
+    "../../curated_RAW_test/"
+   ]
   },
   {
    "id": "raw_samples_check",
    "run": "bash \"$here/tools/raw_samples_check.sh\"",
-   "weight": 55
+   "weight": 55,
+   "reads": [
+    "../../curated_RAW_test/"
+   ]
   },
   {
    "id": "libraw_decode_check",
    "run": "bash \"$here/tools/libraw_decode_check.sh\"",
-   "weight": 190
+   "weight": 190,
+   "reads": [
+    "../../curated_RAW_test/"
+   ]
   },
   {
    "id": "library_browser_selftest",
@@ -830,6 +880,7 @@
     "$src/Model/Stock.swift",
     "$src/Engine/HDRMath.swift",
     "$src/Engine/HDRGrainGain.swift",
+    "$src/Engine/PictureMemory.swift",
     "$src/Engine/HDRRendition.swift",
     "$src/Engine/HDRLook.swift",
     "$src/Engine/HDRGainMap.swift",
@@ -971,6 +1022,7 @@
     "$src/Model/Stock.swift",
     "$src/Engine/HDRMath.swift",
     "$src/Engine/HDRGrainGain.swift",
+    "$src/Engine/PictureMemory.swift",
     "$src/Engine/HDRRendition.swift",
     "$src/Engine/HDRLook.swift",
     "$src/Engine/HDRGainMap.swift",
@@ -1305,12 +1357,19 @@
   {
    "id": "layers_keep_check",
    "run": "bash \"$here/tools/layers_keep_check.sh\" | tail -1",
-   "weight": 20
+   "weight": 20,
+   "reads": [
+    "tools/past/99a82477/",
+    "tools/past/ba05fe00/"
+   ]
   },
   {
    "id": "found_mask_selftest",
    "run": "bash \"$here/tools/found_mask_selftest.sh\" | grep -E \"^(FAIL|ok    mutant|ok    2\\.3\\.2|[0-9]+ passed)\"",
-   "weight": 30
+   "weight": 30,
+   "reads": [
+    "tools/past/88685135/"
+   ]
   },
   {
    "id": "hdr_histogram_selftest",
@@ -1513,15 +1572,56 @@
    ]
   },
   {
+   "id": "repair_place_selftest",
+   "build": [
+    "-O",
+    "-parse-as-library",
+    "-o",
+    "$out/repair_place_selftest",
+    "$src/Model/Format.swift",
+    "$src/Model/Localization.swift",
+    "$src/Model/FeatureFlags.swift",
+    "$src/Model/FilmParams.swift",
+    "$src/Model/FrameEdit.swift",
+    "$src/Model/Watermark.swift",
+    "$src/Model/LocalLayers.swift",
+    "$src/Model/Adjustments.swift",
+    "$src/Model/CurveMath.swift",
+    "$src/Model/Geometry.swift",
+    "$src/Model/FilmEdge.swift",
+    "$src/Model/LensEdge.swift",
+    "$src/Model/Stock.swift",
+    "$src/Model/MaskFrame.swift",
+    "$src/Engine/HostCut.swift",
+    "$src/Engine/RepairPass.swift",
+    "$src/Model/HalfFramePair.swift",
+    "$src/Model/DoubleExposure.swift",
+    "$src/Features/Develop/DevelopLayout.swift",
+    "$src/Features/Double/DoubleRules.swift",
+    "$src/Features/Layers/LayerRules.swift",
+    "$src/Features/Layers/MaskRules.swift",
+    "$src/Features/Layers/MaskGeometry.swift",
+    "$src/Features/Layers/RepairPlacement.swift",
+    "$here/tools/selftest_theme_shim.swift",
+    "$here/tools/repair_place_selftest.swift"
+   ],
+   "run": "\"$out/repair_place_selftest\" && \"$out/repair_place_selftest\" --self-test",
+   "component": "layers"
+  },
+  {
    "id": "repair_seam_selftest",
    "run": "bash \"$here/tools/repair_seam_selftest.sh\" | tail -2",
    "weight": 25,
-   "component": "layers"
+   "component": "layers",
+   "reads": [
+    "tools/past/6ad18046/"
+   ]
   },
   {
    "id": "grain_softness_selftest",
    "run": "bash \"$here/tools/grain_softness_selftest.sh\" | tail -2",
    "reads": [
+    "tools/past/97e27876/",
     "Sources/Model/FilmParams.swift",
     "Sources/Model/FrameEdit.swift",
     "Sources/Engine/DevelopedPicture.swift",
@@ -1610,7 +1710,10 @@
    "id": "watermark_base_selftest",
    "run": "bash \"$here/tools/watermark_base_selftest.sh\" | tail -2",
    "weight": 25,
-   "component": "layers"
+   "component": "layers",
+   "reads": [
+    "tools/past/8e5ce17b/"
+   ]
   }
  ]
 }

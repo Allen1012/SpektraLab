@@ -30,6 +30,90 @@ final class MacLibraryActions {
     }
     var secondExposure: SecondExposure?
 
+    /// Keep fast, distinct keystrokes in order while the helper writes. Only the
+    /// successful write of the current cell can give the next key a target.
+    private final class RatingRun {
+        var pending: [Int] = []
+        var current: MacImage.ID
+        var selectionRevision: UInt64
+        let source: MacSource.ID?
+        let collection: MacCollection.ID?
+        let query: MacImageQuery
+
+        @MainActor init(_ id: MacImage.ID, _ store: CatalogSourcesStore) {
+            current = id
+            selectionRevision = MacLibraryBrowser.shared.selectionRevision
+            source = store.selectedSourceID
+            collection = store.selectedCollectionID
+            query = store.query
+        }
+
+        @MainActor func matches(_ store: CatalogSourcesStore) -> Bool {
+            source == store.selectedSourceID && collection == store.selectedCollectionID
+                && query == store.query && selectionRevision == MacLibraryBrowser.shared.selectionRevision
+                && MacLibraryBrowser.shared.selection == [current]
+                && !MacLibraryBrowser.shared.modal && !MacShortcutRegistry.shared.typing
+        }
+    }
+    @ObservationIgnored private var ratingRun: RatingRun?
+
+    func rate(_ stars: Int, ids: [MacImage.ID], model: AppServices) {
+        let store = model.macLibrary
+        guard let id = ids.first else { return }
+        let run = RatingRun(id, store)
+        guard model.settings.advanceAfterRating, ids.count == 1, run.matches(store) else {
+            ratingRun = nil
+            Task {
+                do { try await store.setRating(stars, for: ids) }
+                catch { refusal = error.localizedDescription }
+            }
+            return
+        }
+        if let active = ratingRun, active.matches(store) {
+            active.pending.append(stars)
+            return
+        }
+        ratingRun = run
+        Task {
+            defer { if ratingRun === run { ratingRun = nil } }
+            let browser = MacLibraryBrowser.shared
+            @MainActor func stillHere() -> Bool {
+                ratingRun === run && model.settings.advanceAfterRating && run.matches(store)
+            }
+            // The first rating was explicitly addressed to this cell. Moving
+            // elsewhere cancels navigation and queued keys, never that write.
+            var queued: Int?
+            while true {
+                if stillHere(), store.images.last?.id == run.current, store.hasMore {
+                    await store.loadMore()
+                }
+                let step = RatingAdvance(order: store.images.map(\.id), selected: [run.current],
+                                         enabled: stillHere(), typing: browser.typing)
+                // Paging can suspend after a queued key has acquired a target.
+                guard queued == nil || step != nil else { return }
+                let value = queued ?? stars
+                do { try await store.setRating(value, for: [run.current]) }
+                catch { refusal = error.localizedDescription; return }
+                guard let step, stillHere() else { return }
+                if !run.query.acceptsRating(value) {
+                    await store.reload(keepingRows: true)
+                    guard stillHere() else { return }
+                }
+                let visible = Set(store.images.map(\.id))
+                guard let next = step.next(in: visible) else {
+                    if !visible.contains(run.current) { browser.collectionChanged() }
+                    return
+                }
+                browser.click(next, command: false, shift: false, in: store.images)
+                browser.scrollTarget = next
+                run.current = next
+                run.selectionRevision = browser.selectionRevision
+                guard !run.pending.isEmpty else { return }
+                queued = run.pending.removeFirst()
+            }
+        }
+    }
+
     /// Remove, asked first.
     func ask(_ ids: Set<LibraryFrame.ID>) {
         guard !ids.isEmpty else { return }
@@ -38,11 +122,18 @@ final class MacLibraryActions {
     }
 
     func remove(_ model: AppServices, _ library: FrameCatalog) {
-        model.remove(removing)
+        let frames = removing
         removing = []
-        if library.isEmpty { library.endSelecting() }
-        trash(leaving, store: leavingStore)
+        // Removing a frame also discards its history and preview. For a catalog
+        // selection wait for the move to succeed, even if the dialog is gone.
+        let removeFrames = {
+            model.remove(frames)
+            if library.isEmpty { library.endSelecting() }
+        }
+        if leaving.isEmpty { removeFrames() }
+        else { trash(leaving, store: leavingStore, then: removeFrames) }
         leaving = []
+        leavingStore = nil
         sayKept()
     }
 
@@ -94,12 +185,15 @@ final class MacLibraryActions {
         refusal = kept.words
     }
 
-    func cancelRemoval() { leaving = []; removing = []; kept = nil }
+    func cancelRemoval() { leaving = []; leavingStore = nil; removing = []; kept = nil }
 
-    private func trash(_ ids: [MacImage.ID], store: (any MacLibraryData)?) {
+    private func trash(_ ids: [MacImage.ID], store: (any MacLibraryData)?, then done: @escaping @MainActor () -> Void = {}) {
         guard let store, !ids.isEmpty else { return }
         Task {
-            do { try await store.setTrashed(true, for: ids) } catch { refusal = error.localizedDescription }
+            do {
+                try await store.setTrashed(true, for: ids)
+                done()
+            } catch { refusal = error.localizedDescription }
         }
     }
 
@@ -110,7 +204,33 @@ final class MacLibraryActions {
         }
     }
 
-    /// 移到废纸篓, from 回收站 only, asked first: the files go to the system's Trash.
+    /// 倾倒全部…, the 废纸篓 row's, asked first: every picture in it to the system's Trash.
+    private(set) var emptying = 0
+    private var emptyingStore: (any MacLibraryData)?
+    private var emptyingSource: MacSource.ID?
+    var confirmingEmpty = false
+    func askEmpty(_ count: Int, store: any MacLibraryData) {
+        emptying = count
+        emptyingStore = store
+        emptyingSource = store.selectedSourceID
+        confirmingEmpty = true
+    }
+
+    func empty() {
+        // Asked of one source's: another chosen since is not emptied.
+        guard let store = emptyingStore, store.selectedSourceID == emptyingSource else { return }
+        emptyingStore = nil
+        Task {
+            do { try await store.emptyTrash() } catch { sayUndeleted(error) }
+        }
+    }
+
+    private func sayUndeleted(_ error: Error) {
+        refusalTitle = L("Some pictures could not be deleted")
+        refusal = error.localizedDescription
+    }
+
+    /// 删除…, from 废纸篓 only, asked first: the files go to the system's Trash.
     private(set) var discarding: [MacImage.ID] = []
     private var discardingStore: (any MacLibraryData)?
     var confirmingDiscard = false
@@ -126,7 +246,7 @@ final class MacLibraryActions {
         discarding = []
         guard let store else { return }
         Task {
-            do { try await store.moveToSystemTrash(ids) } catch { refusal = error.localizedDescription }
+            do { try await store.moveToSystemTrash(ids) } catch { sayUndeleted(error) }
         }
     }
 
@@ -506,6 +626,8 @@ final class MacLibraryActions {
     }
 
     #if DEBUG
+    var advancingRating: Bool { ratingRun != nil }
+
     /// A check waits for the pastes in flight (`--clipboard-check`).
     func pastesLanded() async { await making?.value; await feeding?.value }
     #endif
@@ -536,12 +658,22 @@ struct MacLibraryDialogs: ViewModifier {
             } message: {
                 Text(RemovalWords.message(actions.removing, library: library))
             }
-            .confirmationDialog(actions.discarding.count == 1 ? L("Move this picture to the Trash?")
-                                                              : L("Move \(actions.discarding.count) pictures to the Trash?"),
+            .confirmationDialog(actions.discarding.count == 1 ? L("Delete this picture?")
+                                                              : L("Delete \(actions.discarding.count) pictures?"),
                                 isPresented: Binding(get: { actions.confirmingDiscard },
                                                      set: { actions.confirmingDiscard = $0 }),
                                 titleVisibility: .visible) {
-                Button(L("Move to Trash"), role: .destructive) { actions.discard() }
+                Button(L("Delete"), role: .destructive) { actions.discard() }
+                Button(L("Cancel"), role: .cancel) {}
+            } message: {
+                Text(L("The files go to the system's Trash, where Finder can still put them back."))
+            }
+            .confirmationDialog(actions.emptying == 1 ? L("Delete the picture in the Trash?")
+                                                      : L("Delete all \(actions.emptying) pictures in the Trash?"),
+                                isPresented: Binding(get: { actions.confirmingEmpty },
+                                                     set: { actions.confirmingEmpty = $0 }),
+                                titleVisibility: .visible) {
+                Button(L("Empty Trash"), role: .destructive) { actions.empty() }
                 Button(L("Cancel"), role: .cancel) {}
             } message: {
                 Text(L("The files go to the system's Trash, where Finder can still put them back."))
@@ -552,11 +684,7 @@ struct MacLibraryDialogs: ViewModifier {
             .sheet(item: Binding(get: { MacBatchDevelop.shared.asking }, set: { MacBatchDevelop.shared.asking = $0 })) { asking in
                 MacBatchDevelopSheet(asking: asking).appEnvironment(model)
             }
-            // Locate Missing Originals (DESIGN 2.5.0 §3), when the grid's or the develop browser's menu asked for it.
-            .sheet(item: Binding(get: { MacRelink.shared.asking?.place == .library ? MacRelink.shared.asking : nil },
-                                 set: { if $0 == nil, MacRelink.shared.asking?.place == .library { MacRelink.shared.close() } })) { asking in
-                MacLocateSheet(asking: asking).appEnvironment(model)
-            }
+            // Locate Missing Originals (DESIGN 2.5.0 §3) is a window of its own (MacLocateWindow.swift).
             .onAppear { MacRelink.shared.model = model }
     }
 }

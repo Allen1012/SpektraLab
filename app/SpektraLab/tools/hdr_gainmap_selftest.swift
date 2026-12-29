@@ -38,6 +38,7 @@ import CoreImage
 import Darwin
 import Foundation
 import ImageIO
+import Metal
 import SwiftUI
 
 extension Color { init(hexString: String) { self = .gray } }
@@ -94,30 +95,51 @@ struct HDRGainMapSelfTest {
     }
 
     static func main() {
+        // exit does not unwind Swift defers. Leave the scratch scope before returning a status.
+        exit(run())
+    }
+
+    static func run() -> Int32 {
         let args = CommandLine.arguments
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let replyURL = root.appendingPathComponent("tools/engine_replies/hdr_curve_reply.json")
         guard let reply = try? String(contentsOf: replyURL, encoding: .utf8), var curve = try? HDRSessionCurve.parse(reply) else {
-            print("FAILED: the engine's reply \(replyURL.path)"); exit(2)
+            print("FAILED: the engine's reply \(replyURL.path)"); return 2
         }
         let breakMode = value("--break")
         // The clamped base taken away (R alone, the ring back) or squeezed to nothing (1:1, the grain's cutoffs):
         // the two break modes.
         if breakMode == "tau" { curve.tables.tau = .infinity }
         if breakMode == "tau0" { curve.tables.tau = 0 }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("hdr-gainmap-selftest-\(getpid())")
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let scratch = ProcessInfo.processInfo.environment["TMPDIR"].flatMap {
+            $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil
+        } ?? FileManager.default.temporaryDirectory
+        let dir = scratch.appendingPathComponent("hdr-gainmap-selftest-\(getpid())-\(UUID().uuidString)")
+        do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false) }
+        catch { print("FAILED: cannot create scratch directory: \(error)"); return 2 }
         defer { try? FileManager.default.removeItem(at: dir) }
         if let i = args.firstIndex(of: "--measure"), i + 3 < args.count, let w = Int(args[i + 1]), let h = Int(args[i + 2]) {
-            measure(w, h, args[i + 3], curve, dir)
-            return
+            return measure(w, h, args[i + 3], curve, dir)
         }
+        if args.contains("--times-race") { return timesRace(curve) }
         print("HDR gain map (the export's): curve \(curve.curve.name) (\(curve.version)), H \(curve.curve.headroom)")
         var passed = 0, failed = 0
         func expect(_ ok: Bool, _ what: String) {
             if ok { passed += 1; print("  ok: \(what)") } else { failed += 1; print("  FAILED: \(what)") }
         }
         let w = P * columns, h = P * ((patches.count + columns - 1) / columns)
+
+        // 0. the page's log line reads the run's times while another run writes them (in a child: the fault is a crash)
+        do {
+            let child = Process()
+            child.executableURL = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
+            child.arguments = ["--times-race"]
+            child.standardOutput = FileHandle.nullDevice
+            var status: Int32 = -1
+            do { try child.run(); child.waitUntilExit(); status = child.terminationStatus } catch { print("  \(error)") }
+            expect(status == 0 && child.terminationReason == .exit,
+                   "0. a run's times read while runs write them (\(child.terminationReason == .exit ? "exit" : "signal") \(status))")
+        }
 
         // 1. the map's codes are the plane's, on a grained picture
         do {
@@ -148,7 +170,7 @@ struct HDRGainMapSelfTest {
         default: made = try? HDRGainMap.exportAttachment(for: image, format: .jpeg, curve: curve)
         }
         guard let attachment = made ?? (breakMode == "nomap" ? HDRGainMap.Attachment(map: .init(width: 0, height: 0, subsample: 1, codes: Data()), headroom: 1) : nil) else {
-            expect(false, "2. a map to write"); finish(passed, failed, breakMode)
+            expect(false, "2. a map to write"); return finish(passed, failed, breakMode)
         }
         let ctx = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!])
         let lin = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
@@ -284,7 +306,7 @@ struct HDRGainMapSelfTest {
         clampedBaseChecks(expect, curve: curve)
         // 9. the display pass (PRD-B)
         displayPassChecks(expect, curve: curve, breakMode: breakMode)
-        finish(passed, failed, breakMode)
+        return finish(passed, failed, breakMode)
     }
 
     /// 9. The display pass (PRD-B, 2026-11-09) is the page's picture it replaced: `HDRRendition.show` over a
@@ -413,9 +435,9 @@ struct HDRGainMapSelfTest {
         } else { expect(false, "   on the GPU: the trunk's plane") }
     }
 
-    static func finish(_ passed: Int, _ failed: Int, _ breakMode: String?) -> Never {
+    static func finish(_ passed: Int, _ failed: Int, _ breakMode: String?) -> Int32 {
         print("HDR gain map checks: \(passed) passed, \(failed) failed\(breakMode.map { " (broken: \($0))" } ?? "")")
-        exit(failed == 0 ? 0 : 1)
+        return failed == 0 ? 0 : 1
     }
 
     // MARK: 4. hdrgm
@@ -616,10 +638,35 @@ struct HDRGainMapSelfTest {
         }
     }
 
+    // MARK: --times-race
+
+    /// The session log's read of `lastTimes` on the main thread against HDR runs on another, for 3 s (2026-12-24: the
+    /// app died in that read, once in 8 runs of 120 drags). Small pictures, so the writes come often.
+    static func timesRace(_ curve: HDRSessionCurve) -> Int32 {
+        let (image, bytes) = picture(16, 16)
+        defer { bytes.deallocate() }
+        let device = MTLCreateSystemDefaultDevice()
+        let end = Date().addingTimeInterval(3)
+        let done = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var runs = 0
+        nonisolated(unsafe) let picture = image
+        Thread.detachNewThread {
+            while Date() < end { if (try? HDRRendition.codes(of: picture, tables: curve.tables, sigma: 1, device: device)) != nil { runs += 1 } }
+            done.signal()
+        }
+        var reads = 0, sum = 0
+        while Date() < end {
+            for _ in 0..<200 { for (_, ms) in HDRRendition.lastTimes { sum &+= ms }; reads += 1 }
+        }
+        done.wait()
+        print("times race: \(runs) runs, \(reads) reads (\(sum))")
+        return runs > 100 && HDRRendition.lastTimes["gpu_ms"] != nil ? 0 : 1
+    }
+
     // MARK: --measure
 
     /// One map and one write of a W × H picture, its own process: phys_footprint before, at its peak, after.
-    static func measure(_ w: Int, _ h: Int, _ fmt: String, _ curve: HDRSessionCurve, _ dir: URL) {
+    static func measure(_ w: Int, _ h: Int, _ fmt: String, _ curve: HDRSessionCurve, _ dir: URL) -> Int32 {
         let start = footprint()
         let (image, bytes) = picture(w, h, noise: 6)
         defer { bytes.deallocate() }
@@ -632,7 +679,7 @@ struct HDRGainMapSelfTest {
         let noMap = CommandLine.arguments.contains("--no-map")
         var map: HDRGainMap.Attachment?
         if !noMap {
-            do { map = try HDRGainMap.exportAttachment(for: image, format: .jpeg, curve: curve) } catch { print("FAILED: \(error)"); exit(1) }
+            do { map = try HDRGainMap.exportAttachment(for: image, format: .jpeg, curve: curve) } catch { print("FAILED: \(error)"); sampling = false; return 1 }
         }
         let mapPeak = peak, t1 = Date()
         if !noMap { print("  the map's strips: \(HDRRendition.lastTimes)") }
@@ -653,6 +700,6 @@ struct HDRGainMapSelfTest {
                      w, h, fmt, Double(w * h) / 1e6, noMap ? "NO MAP" : "map", ok ? "yes" : "NO", said, Double(size) / 1_048_576, mb(start), mb(held),
                      mb(mapPeak), mb(mapPeak) - mb(held), mb(peak), mb(peak) - mb(held), Double(peak - held) / Double(w * h),
                      t1.timeIntervalSince(t0), t2.timeIntervalSince(t1)))
-        exit(ok ? 0 : 1)
+        return ok ? 0 : 1
     }
 }

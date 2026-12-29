@@ -207,7 +207,9 @@ enum MacMaskFindCheck {
         if rule == nil { await canvasIsExport(m, r, a: a, out: out) }
         await combine(m, r, s: m.openSession(a.id) ?? s, a: a, capture: rule == nil)
         if rule == nil {
-            await people(m, r, a: a)
+            // On the tree's own picture with a person in it (plain_bund): the RAW is anybody's, and may have nobody.
+            await people(m, r, a: b)
+            _ = await MacMasksCheck.develop(m, a.id)
             await refine(m, r, a: a)
         }
         await geometryMark(m, r, a: a, capture: rule == nil)
@@ -360,7 +362,7 @@ enum MacMaskFindCheck {
     // MARK: 人
 
     static func people(_ m: AppServices, _ r: R, a: LibraryFrame) async {
-        guard let s = m.openSession(a.id) else { return }
+        guard let s = await MacMasksCheck.develop(m, a.id) else { return r.check(false, "人: the picture with a person opens in Develop") }
         s.show(.develop)
         s.change { $0.layers = nil }
         s.pick(row: .film)
@@ -637,6 +639,10 @@ enum MacMaskFindCheck {
         r.check(pressed && carried.contains(asset) && adopted,
                 "Clone Variant (the Image menu, a catalog's cell): the clone's 主体 names the file, and its page adopts it into the clone's own folder",
                 "the menu's cells \(cells.count); carried \(carried.contains(asset)), in the clone's folder \(adopted)")
+        // The page the clone replaced goes after the clone's is up: it must not take the finder off the page on the screen
+        // (2026-12-26: it did, and 人 looked and then showed nothing there).
+        r.check(finding.frame == clone, "Clone Variant: the finder is on the clone's page once the page before it has gone",
+                "on \(finding.frame == nil ? "none" : finding.frame == clone ? "the clone" : "another frame")")
         m.router.toLibrary()
         await MacMasksCheck.pause(1.5)
         m.remove([clone])

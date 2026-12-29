@@ -83,6 +83,8 @@ struct MacSource: Identifiable, Codable, Hashable, Sendable {
     var isReadOnly: Bool { kind == .captureOneCatalog || kind == .captureOneSession }
     /// A referenced folder can be added and kept in step (Capture One's own library is Capture One's).
     var acceptsFolders: Bool { kind == .catalog || kind == .session }
+    /// A picture in its 废纸篓 can be deleted (the file to the system's Trash): never Capture One's.
+    var deletesFiles: Bool { kind == .catalog || kind == .session || kind == .folder }
     /// Files can be imported into it, by reference or by copy: SpektraLab's own catalogs and sessions only.
     /// **Never a Capture One catalog or session** (the owner, 2026-11-16: "limit the app-side behaviour of 'import
     /// image' while we're reading Capture One's catalog / session"). 2.4.0 imported into a Capture One catalog's
@@ -377,12 +379,15 @@ struct MacImageQuery: Equatable, Sendable {
 }
 
 extension MacImageQuery {
+    func acceptsRating(_ rating: Int) -> Bool {
+        if let minimumRating, rating < minimumRating { return false }
+        return ratings.isEmpty || ratings.contains(rating)
+    }
+
     /// Whether one variant's own rating and label pass the stars and labels ticked (PRD-G: a grid cell is a variant,
     /// and the helper's filter matches an image when one of its variants does). 0 is "no stars", "no label".
     func shows(_ v: LibraryVariant) -> Bool {
-        let rating = v.rating ?? 0
-        if let m = minimumRating, rating < m { return false }
-        if !ratings.isEmpty, !ratings.contains(rating) { return false }
+        guard acceptsRating(v.rating ?? 0) else { return false }
         if !colorLabels.isEmpty, !colorLabels.contains(v.colorTag ?? 0) { return false }
         return true
     }
@@ -449,7 +454,7 @@ enum MacLibraryError: Error, LocalizedError, Equatable {
     case notSupported(String)
     /// More pictures than one carry into Develop takes (`CatalogSourcesStore.carryLimit`).
     case tooMany
-    /// Delete Variant on an image's last variant (spklib 0.4.0 `last_variant`): Move to Trash deals with the image.
+    /// Delete Variant on an image's last variant (spklib 0.4.0 `last_variant`): Remove from SpektraLab deals with the image.
     case lastVariant
     /// A variant of a half-frame pair or a double exposure (PRD-G §3: not in this round).
     case notForVariants
@@ -466,7 +471,7 @@ enum MacLibraryError: Error, LocalizedError, Equatable {
         case .unreadable(let name): "\(name) could not be read."
         case .notSupported(let why): why
         case .tooMany: "Choose 500 pictures or fewer to open in Develop."
-        case .lastVariant: "This is the picture's only variant. Use Move to Trash to remove the picture."
+        case .lastVariant: "This is the picture's only variant. Use Remove from SpektraLab to remove the picture."
         case .notForVariants: "Pairs and double exposures do not have variants yet."
         case .tooManyForTable: "Choose 99 pictures or fewer for the Light Table."
         case .notForTable: "Only pictures developed in SpektraLab go on the Light Table."
@@ -564,8 +569,10 @@ protocol MacLibraryData: AnyObject, Observable {
     func setColorLabel(_ label: MacColorLabel?, for images: [MacImage.ID]) async throws
     /// 从 SpektraLab 中移除 into the source's 回收站, or 放回 out of it; nothing on disk moves.
     func setTrashed(_ trashed: Bool, for images: [MacImage.ID]) async throws
-    /// From 回收站 only: the files to the system's Trash and their rows forgotten.
+    /// From 废纸篓 only: the files to the system's Trash and their rows forgotten.
     func moveToSystemTrash(_ images: [MacImage.ID]) async throws
+    /// The same for all of the selected source's 废纸篓.
+    func emptyTrash() async throws
     /// The picture in the existing Develop page: its frame in the app's library, made the first time.
     func openInDevelop(_ image: MacImage.ID) async throws
     /// Develop on `focus`, its filmstrip `images` in that order instead of the whole app library.
