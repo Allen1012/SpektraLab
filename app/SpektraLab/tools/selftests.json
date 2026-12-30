@@ -1494,6 +1494,8 @@
     "$src/Features/Layers/WatermarkEditingScopeProtocol.swift",
     "$src/Features/Layers/ExportWatermarkEditingScope.swift",
     "$src/Model/CurveMath.swift",
+    "$src/Features/Layers/WatermarkInspectorScopeProtocol.swift",
+    "$src/Features/Layers/ExportWatermarkInspectorScope.swift",
     "$src/Model/Geometry.swift",
     "$src/Model/FilmEdge.swift",
     "$src/Model/LensEdge.swift",

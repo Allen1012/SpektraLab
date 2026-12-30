@@ -7107,28 +7107,6 @@
         }
       }
     },
-    "Base: in the photograph, under the film edge. Apply Film Emulation is off, so no grain, halation or colour goes over it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ベース：写真の中、フィルムの縁の下に入ります。「フィルムを再現」がオフのため、粒状感・ハレーション・色は重なりません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "底片：放进照片里，在片边之下。应用胶片模拟已关，没有颗粒、光晕与色彩经过它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "底圖：放進照片裡，在片邊之下。套用底片模擬已關，沒有顆粒、光暈與色彩經過它。"
-          }
-        }
-      }
-    },
     "Base: under the film; grain, halation and colour go over it." : {
       "localizations" : {
         "ja" : {
@@ -15181,28 +15159,6 @@
         }
       }
     },
-    "Fill colour %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "塗りの色 %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "填充颜色 %@"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "填色 %@"
-          }
-        }
-      }
-    },
     "Fill would make this picture %@ MP before cutting it, more than the %@ MP this Mac makes. Choose Fit, a smaller paper or a lower PPI." : {
       "localizations" : {
         "ja" : {
@@ -22530,28 +22486,6 @@
         }
       }
     },
-    "Manage…" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理…"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理…"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "管理⋯"
-          }
-        }
-      }
-    },
     "Manufacturer Profile" : {
       "localizations" : {
         "ja" : {
@@ -26530,28 +26464,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在打開匯入的影像…"
-          }
-        }
-      }
-    },
-    "Opens Settings › Watermarks" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「設定 › 透かし」を開きます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开“设置 › 水印”"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打開「設定 › 浮水印」"
           }
         }
       }
@@ -39625,28 +39537,6 @@
         }
       }
     },
-    "This watermark’s PNG is no longer in Settings › Watermarks: nothing is drawn for it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "この透かしの PNG は「設定 › 透かし」にもうありません。何も描かれません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "这个水印的 PNG 已不在“设置 › 水印”中，照片上不会画出它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "這個浮水印的 PNG 已不在「設定 › 浮水印」中，照片上不會畫出它。"
-          }
-        }
-      }
-    },
     "Thumbnail Size" : {
       "localizations" : {
         "ja" : {
@@ -45395,28 +45285,6 @@
         }
       }
     },
-    "PNG Watermarks": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PNG 透かし"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PNG 水印"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PNG 浮水印"
-          }
-        }
-      }
-    },
     "PNG watermark imported and placed at bottom right. You can now choose position, size and a recipe name.": {
       "localizations": {
         "ja": {
@@ -45501,28 +45369,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "已選擇已儲存的浮水印配方。可調整位置或大小，再依需要更新配方。"
-          }
-        }
-      }
-    },
-    "Select PNG Watermark": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "PNG 透かしを選択"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择 PNG 水印"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "選擇 PNG 浮水印"
           }
         }
       }
@@ -45700,28 +45546,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "請在預覽中拖動浮水印。拖動角點可縮放，拖動上方圓點可旋轉。"
-          }
-        }
-      }
-    },
-    "Quick Position": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "クイック配置"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "快捷位置"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "快捷位置"
           }
         }
       }

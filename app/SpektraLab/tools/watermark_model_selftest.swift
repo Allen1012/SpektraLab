@@ -675,6 +675,39 @@ func exportScopeChecks(_ c: inout Checker) {
              "the export scope clears selection when its selected draft is deleted")
 }
 
+@MainActor
+func inspectorScopeChecks(_ c: inout Checker) {
+    let originalMark = UUID(), draftMark = UUID(), addedMark = UUID()
+    let original = [WatermarkPlacement(mark: originalMark, dx: 0.1, dy: 0.1, size: 0.2)]
+    var draft = [WatermarkPlacement(mark: draftMark, dx: 0.2, dy: 0.2, size: 0.2)]
+    var selection = WatermarkSelectionState()
+    let added = WatermarkMark(id: addedMark, name: "Export", added: .distantPast, w: 1, h: 1, sha256: "test")
+    let scope = ExportWatermarkInspectorScope(
+        placements: { draft }, selection: { selection }, select: { selection.select($0) },
+        add: { mark in draft.append(WatermarkPlacement(mark: mark.id, dx: 0.3, dy: 0.3, size: 0.2)) },
+        remove: { id in draft.removeAll { $0.id == id }; selection.remove(id) },
+        reorder: { id, delta in draft = WatermarkGeometry.reordered(draft, moving: id, by: delta) },
+        change: { id, update in if let index = draft.firstIndex(where: { $0.id == id }) { update(&draft[index]); draft[index].stage = .full } },
+        beginInteraction: {}, endInteraction: {})
+
+    scope.add(added)
+    c.expect(draft.count == 2 && original.count == 1 && draft.last?.mark == addedMark,
+             "the shared export inspector adds only a batch-draft layer and never an original watermark")
+    let first = draft[0].id
+    scope.reorder(first, by: 1)
+    c.expect(draft.last?.id == first && original[0].id != first,
+             "the shared export inspector reorders only batch-draft layers")
+    scope.change(first) { $0.stage = .base }
+    c.expect(draft.last?.stage == .full && !scope.allowsBaseStage,
+             "the export inspector rejects Base and keeps every batch-draft layer on Full image")
+    while scope.canAdd { scope.add(added) }
+    c.expect(draft.count == WatermarkGeometry.maxPerFrame && !scope.canAdd,
+             "the export inspector exposes the same four-layer limit as original watermarks")
+    scope.remove(first)
+    c.expect(draft.count == WatermarkGeometry.maxPerFrame - 1 && original.count == 1,
+             "deleting an export inspector layer remains isolated from original watermarks")
+}
+
 @main
 enum Main {
     @MainActor static func main() {
@@ -690,6 +723,7 @@ enum Main {
             recipeStoreChecks(&c)
             selectionStateChecks(&c)
             exportScopeChecks(&c)
+            inspectorScopeChecks(&c)
             gestureChecks(&c, r)
             historyChecks(&c)
             return c

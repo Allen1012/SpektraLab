@@ -425,7 +425,7 @@ private struct MacExportScreen: View {
         }
     }
 
-    /// First-phase controls are batch-wide only. They edit `watermarkPlan`, never `FrameEdit.watermarks`.
+    /// Batch-only controls. The shared inspector writes only `watermarkPlacements`; recipe lifecycle remains export-specific.
     private var watermarkControls: some View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel(L("Watermark")).padding(.horizontal, 20).padding(.top, 24)
@@ -439,80 +439,111 @@ private struct MacExportScreen: View {
             } else {
                 GroupBox(radius: 14) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Button {
-                            Task { @MainActor in await importWatermarkPNGs() }
-                        } label: {
-                            Label(L("Import PNG Watermark…"), systemImage: "square.and.arrow.down")
-                        }
-                        .buttonStyle(PressStyle(scale: 1))
-                        .disabled(watermarkAdding)
-                        .accessibilityIdentifier("mac.export.watermark.import")
-                        if let problem = model.watermarkRecipes.problem {
-                            Note(problem, color: Theme.danger)
-                        } else if let watermarkNotice {
-                            Note(watermarkNotice)
-                        }
-                        if model.watermarks.marks.isEmpty {
-                            Note(L("Import and select a PNG watermark before setting position and size."))
-                        } else {
+                        if !model.watermarkRecipes.recipes.isEmpty {
                             Menu {
-                                if !model.watermarkRecipes.recipes.isEmpty {
-                                    Section(L("Saved Watermark Recipes")) {
-                                        ForEach(model.watermarkRecipes.recipes) { recipe in
-                                            Button(recipe.name) { chooseWatermarkRecipe(recipe) }
-                                        }
-                                    }
-                                }
-                                Section(L("PNG Watermarks")) {
-                                    ForEach(model.watermarks.marks) { mark in
-                                        Button(mark.name) { chooseWatermarkMark(mark) }
+                                Section(L("Saved Watermark Recipes")) {
+                                    ForEach(model.watermarkRecipes.recipes) { recipe in
+                                        Button(recipe.name) { chooseWatermarkRecipe(recipe) }
                                     }
                                 }
                             } label: {
                                 HStack {
-                                    Text(selectedWatermarkMark?.name ?? L("Select PNG Watermark"))
+                                    Text(L("Saved Watermark Recipes"))
                                     Spacer(); Chevron()
                                 }
                             }
                             .buttonStyle(PressStyle(scale: 1))
-                            .accessibilityIdentifier("mac.export.watermark.select")
+                            .accessibilityIdentifier("mac.export.watermark.recipe.select")
                         }
-                        let enabled = selectedWatermarkMark != nil
-                        Text(L("Quick Position")).font(Theme.Font.ui(12, .medium)).foregroundStyle(Theme.text)
-                        HStack(spacing: 6) {
-                            positionButton(.topLeft)
-                            positionButton(.topRight)
-                            positionButton(.bottomLeftWhite)
-                            positionButton(.bottomRight)
-                            positionButton(.centreProof)
+                        WatermarkInspectorPanel(scope: exportWatermarkInspectorScope, store: model.watermarks,
+                                                importPNG: { Task { @MainActor in await importWatermarkPNGs() } },
+                                                importing: watermarkAdding, message: watermarkNotice)
+                        if let problem = model.watermarkRecipes.problem {
+                            Note(problem, color: Theme.danger).padding(.horizontal, 16)
                         }
-                        .disabled(!enabled)
-                        .opacity(enabled ? 1 : Theme.disabledOpacity)
-                        if enabled {
-                            Note(L("Drag the watermark on the preview. Drag its corners to resize, and the dot above it to rotate."))
-                        } else {
-                            Note(L("Import and select a PNG watermark before setting position and size."))
-                        }
+                        // Recipe controls deliberately remain export-specific until phase C. They are not part of the shared inspector.
                         if !watermarkPlacements.isEmpty {
-                            TextField(L("Watermark Recipe Name"), text: $watermarkRecipeName)
-                                .font(Theme.Font.ui(12, .medium))
-                            HStack(spacing: 8) {
-                                if watermarkRecipeID == nil {
-                                    Button(L("Save Recipe")) { saveWatermarkRecipe() }
-                                } else {
-                                    Button(L("Update Recipe")) { updateWatermarkRecipe() }
-                                    Button(L("Rename Recipe")) { beginRenameWatermarkRecipe() }
+                            FoldRule()
+                            VStack(alignment: .leading, spacing: 8) {
+                                TextField(L("Watermark Recipe Name"), text: $watermarkRecipeName)
+                                    .font(Theme.Font.ui(12, .medium))
+                                HStack(spacing: 8) {
+                                    if watermarkRecipeID == nil {
+                                        Button(L("Save Recipe")) { saveWatermarkRecipe() }
+                                    } else {
+                                        Button(L("Update Recipe")) { updateWatermarkRecipe() }
+                                        Button(L("Rename Recipe")) { beginRenameWatermarkRecipe() }
+                                    }
                                 }
+                                .buttonStyle(PressStyle(scale: 1))
+                                .disabled(WatermarkRecipe.cleanName(watermarkRecipeName) == nil)
                             }
-                            .buttonStyle(PressStyle(scale: 1))
-                            .disabled(WatermarkRecipe.cleanName(watermarkRecipeName) == nil)
+                            .padding(16)
                         }
                     }
-                    .padding(14)
+                    .padding(.vertical, 2)
                 }
                 .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
             }
         }
+    }
+
+    private var exportWatermarkInspectorScope: ExportWatermarkInspectorScope {
+        ExportWatermarkInspectorScope(
+            placements: { watermarkPlacements },
+            selection: { .init(placementID: selectedWatermarkPlacementID, controlsVisible: watermarkSelectionVisible) },
+            select: { id in
+                selectedWatermarkPlacementID = id
+                selectedWatermarkMarkID = watermarkPlacements.first(where: { $0.id == id })?.mark
+                watermarkSelectionVisible = true
+            },
+            add: addDraftWatermark,
+            remove: removeDraftWatermark,
+            reorder: reorderDraftWatermark,
+            change: changeDraftWatermark,
+            beginInteraction: { draftInteractionChanged(true) },
+            endInteraction: { draftInteractionChanged(false) })
+    }
+
+    private func addDraftWatermark(_ mark: WatermarkMark) {
+        guard WatermarkGeometry.canAdd(to: watermarkPlacements) else {
+            watermarkNotice = L("A photo holds at most 4 watermarks.")
+            return
+        }
+        let placement = WatermarkGeometryTemplate.bottomRight.placement(mark: mark.id,
+                                                                          aspect: Double(mark.w) / Double(max(mark.h, 1)))
+        watermarkPlacements.append(placement)
+        selectedWatermarkMarkID = mark.id
+        selectedWatermarkPlacementID = placement.id
+        watermarkSelectionVisible = true
+        watermarkRecipeID = nil
+        watermarkNotice = L("PNG watermark selected. Choose position and size for this export batch.")
+    }
+
+    private func removeDraftWatermark(_ id: UUID) {
+        watermarkPlacements.removeAll { $0.id == id }
+        if selectedWatermarkPlacementID == id {
+            selectedWatermarkPlacementID = watermarkPlacements.last?.id
+            selectedWatermarkMarkID = watermarkPlacements.last?.mark
+            watermarkSelectionVisible = selectedWatermarkPlacementID != nil
+        }
+        watermarkRecipeID = nil
+    }
+
+    private func reorderDraftWatermark(_ id: UUID, by delta: Int) {
+        watermarkPlacements = WatermarkGeometry.reordered(watermarkPlacements, moving: id, by: delta)
+        watermarkRecipeID = nil
+    }
+
+    private func changeDraftWatermark(_ id: UUID, _ update: (inout WatermarkPlacement) -> Void) {
+        guard let index = watermarkPlacements.firstIndex(where: { $0.id == id }) else { return }
+        var placement = watermarkPlacements[index]
+        update(&placement)
+        placement.stage = .full
+        watermarkPlacements[index] = placement
+        selectedWatermarkPlacementID = id
+        selectedWatermarkMarkID = placement.mark
+        watermarkRecipeID = nil
     }
 
     private var selectedWatermarkMark: WatermarkMark? {
