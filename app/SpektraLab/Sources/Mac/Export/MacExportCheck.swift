@@ -54,9 +54,39 @@ enum MacExportCheck {
     private(set) static var pagesShown: [Int] = []
     /// The page in front's own Export button: a recipe and a folder pressed into it.
     private static var press: ((ExportRecipe, URL?) -> Void)?
+    private static var watermark: ((ExportWatermarkApplyMode, WatermarkRecipe?) -> Void)?
+    private static var watermarkSessionState: (() -> [String: Any])?
+    private static var watermarkSessionAction: ((String) -> String?)?
 
     static func pageShown(_ count: Int) { pagesShown.append(count) }
     static func attach(_ press: @escaping (ExportRecipe, URL?) -> Void) { self.press = press }
+    static func attachWatermark(_ drive: @escaping (ExportWatermarkApplyMode, WatermarkRecipe?) -> Void) {
+        watermark = drive
+    }
+    static func detachWatermark() { watermark = nil }
+    static func attachWatermarkSession(state: @escaping () -> [String: Any], action: @escaping (String) -> String?) {
+        watermarkSessionState = state
+        watermarkSessionAction = action
+    }
+    static func detachWatermarkSession() {
+        watermarkSessionState = nil
+        watermarkSessionAction = nil
+    }
+    static func driveWatermarkSession(_ command: String) -> String? {
+        guard let watermarkSessionAction else { return nil }
+        return watermarkSessionAction(command)
+    }
+    static func watermarkSessionJSON() -> String {
+        guard let state = watermarkSessionState?(),
+              let data = try? JSONSerialization.data(withJSONObject: state, options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else { return "{}" }
+        return text
+    }
+    static func driveWatermark(_ mode: ExportWatermarkApplyMode, recipe: WatermarkRecipe? = nil) -> Bool {
+        guard let watermark else { return false }
+        watermark(mode, recipe)
+        return true
+    }
     /// The driver's `export.go` (`MacDriver`): the page in front's Export pressed, with the last recipe,
     /// into `<home>/Exported` (made if it is not there). False with no page to press.
     static func pressFront(recipe: ExportRecipe) -> Bool {
@@ -74,7 +104,9 @@ enum MacExportCheck {
     static func startIfAsked(model: AppServices, arguments: [String] = CommandLine.arguments) {
         if arguments.contains("--export-restart-check") {
             Task {
-                let passed = await checkStoppedBatchRestart()
+                let restarted = await checkStoppedBatchRestart()
+                let preempted = await checkExportPreemptsPreview()
+                let passed = restarted && preempted
                 print("export-restart-check: \(passed ? "PASS" : "FAIL")")
                 await model.macLibrary.host.shutdown()
                 exit(passed ? 0 : 1)
@@ -171,6 +203,50 @@ enum MacExportCheck {
         print("export-restart-check: replacement ended before its job returned: \(earlyFinish)")
         return !earlyFinish && finished && exporter.batch?.items.first?.id == next
             && exporter.batch?.items.first?.state == .done
+    }
+
+    private static func checkExportPreemptsPreview() async -> Bool {
+        let engine = RestartEngine()
+        let queue = RenderQueue(engine: engine, defaults: nil)
+        let library = FrameCatalog(DemoLibrary.seed(.home))
+        guard library.frames.count >= 2 else { return false }
+        let exporter = ExportService(library: library, scheduler: queue)
+        let first = library.frames[0].id, next = library.frames[1].id
+        let recipe = ExportRecipe(format: .jpeg, size: .longEdge(320), colour: .sRGB, destination: .files)
+        let previewTask = Task {
+            await exporter.withPreview(first, recipe: recipe) { item in item.state == .done }
+        }
+        guard await until(5) { queue.snapshots.contains { $0.job.frameID == first } },
+              let previewJob = queue.snapshots.first(where: { $0.job.frameID == first })?.id else { return false }
+        let heldDeadline = Date().addingTimeInterval(5)
+        while await !engine.isHeld(previewJob), Date() < heldDeadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard await engine.isHeld(previewJob) else { return false }
+
+        exporter.start([next], recipe: recipe)
+        let began = exporter.hasBatchUnderWay && exporter.batch?.items.map(\.id) == [next]
+        let protectsNext = exporter.activeFrameIDs == [next]
+        await engine.release(previewJob)
+        let previewEnded = await until(5) { !exporter.isRenderingPreview }
+        let previewResult = await previewTask.value
+        guard began && protectsNext else {
+            print("export-restart-check: preview preemption began=\(began) protects_frame=\(protectsNext)")
+            return false
+        }
+        guard await until(5) { queue.snapshots.contains { $0.job.frameID == next } },
+              let nextJob = queue.snapshots.first(where: { $0.job.frameID == next })?.id else { return false }
+        let nextDeadline = Date().addingTimeInterval(5)
+        while await !engine.isHeld(nextJob), Date() < nextDeadline {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard await engine.isHeld(nextJob) else { return false }
+        await engine.release(nextJob)
+        let replacementDone = await until(5) { !exporter.isExporting }
+            && exporter.batch?.items.first?.state == .done
+        let previewCancelled = previewEnded && previewResult == nil
+        print("export-restart-check: preview preemption began=\(began) protects_frame=\(protectsNext) preview_cancelled=\(previewCancelled) replacement_done=\(replacementDone)")
+        return previewCancelled && replacementDone
     }
 
     private final class Report {

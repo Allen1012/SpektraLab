@@ -71,6 +71,8 @@ final class ExportService {
         /// 2.5.0 §7: the export's summary says so). Recorded as the file is ordered, never worked out later from the
         /// library as it is then (2026-11-25: a LUT removed after a batch made the summary say the batch lacked it).
         var withoutLUT: String?
+        var watermarkDiagnostics: [String] = []
+        var canvasPlan: ExportCanvasPlan? = nil
     }
 
     struct Batch: Equatable, Sendable {
@@ -81,6 +83,7 @@ final class ExportService {
         var layout: PrintLayout? = nil
         /// Frozen at Export start. The worker never consults the mutable recipe store.
         var watermarkPlan: ExportWatermarkPlan? = nil
+        var watermarkPixels: (any WatermarkPixels)? = nil
         var index = 0
         /// Where this batch's files are written. Nil for a batch that writes
         /// none (the snapshot harness's, the simulation's).
@@ -91,6 +94,19 @@ final class ExportService {
         var finished: Bool { items.allSatisfy { if case .waiting = $0.state { false } else if case .running = $0.state { false } else { true } } }
         /// The files still the app's to hand on: what Files or Share takes.
         var files: [URL] { items.compactMap { $0.state == .done ? $0.file : nil } }
+        static func == (lhs: Batch, rhs: Batch) -> Bool {
+            lhs.recipe == rhs.recipe && lhs.items == rhs.items && lhs.layout == rhs.layout
+                && lhs.watermarkPlan == rhs.watermarkPlan && lhs.index == rhs.index && lhs.folder == rhs.folder
+                && samePixels(lhs.watermarkPixels, rhs.watermarkPixels)
+        }
+
+        private static func samePixels(_ lhs: (any WatermarkPixels)?, _ rhs: (any WatermarkPixels)?) -> Bool {
+            switch (lhs, rhs) {
+            case (nil, nil): true
+            case let (left?, right?): ObjectIdentifier(left) == ObjectIdentifier(right)
+            default: false
+            }
+        }
     }
 
     /// A frame's film edge, as an export needs it: the cut, the turn, and the
@@ -150,8 +166,7 @@ final class ExportService {
     var hasBatchUnderWay: Bool { batch?.finished == false }
 
     var activeFrameIDs: [LibraryFrame.ID] {
-        if let preview { return preview.activeFrameIDs }
-        guard let batch, !batch.finished else { return [] }
+        guard let batch, !batch.finished else { return preview?.activeFrameIDs ?? [] }
         return batch.items.map(\.id)
     }
 
@@ -181,6 +196,9 @@ final class ExportService {
     @ObservationIgnored var finishedLayers: (LibraryFrame) -> FinishedLayers? = { _ in nil }
     /// The PNG identifiers available at batch start. This makes missing-material diagnostics deterministic.
     @ObservationIgnored var availableWatermarkMarks: () -> Set<UUID> = { [] }
+    @ObservationIgnored var watermarkSnapshot: (Set<UUID>) -> WatermarkPixelSnapshot? = { _ in nil }
+    @ObservationIgnored var watermarkName: (UUID) -> String? = { _ in nil }
+    @ObservationIgnored var watermarkRecipeAvailability: (UUID) -> WatermarkRecipeAvailability = { _ in .deleted }
 
     /// A frame's number among its image's variants (PRD-G §3), for its file's name (`Naming.Context.variant`). Set by
     /// the app's model: the library knows it, a frame does not.
@@ -284,16 +302,19 @@ final class ExportService {
         service.cropIsFrame = cropIsFrame
         service.variantNumber = variantNumber
         service.availableWatermarkMarks = availableWatermarkMarks
+        service.watermarkSnapshot = watermarkSnapshot
+        service.watermarkName = watermarkName
+        service.watermarkRecipeAvailability = watermarkRecipeAvailability
         service.picturesOnly = true
         preview = service
         defer {
             service.stop()
             service.clear()
-            preview = nil
+            if preview === service { preview = nil }
         }
         service.start([frameID], recipe: recipe, sheet: layout, watermarkPlan: watermarkPlan)
         await service.worker?.value
-        guard let item = service.batch?.items.first else { return nil }
+        guard !Task.isCancelled, let item = service.batch?.items.first, item.state == .done else { return nil }
         return try await read(item)
     }
 
@@ -308,13 +329,18 @@ final class ExportService {
                watermarkPlan: ExportWatermarkPlan? = nil) {
         // A print size with neither measure makes nothing (the Size page says why): refused here too. A sheet's picture
         // is sized by the sheet, so the recipe's own size is not asked.
-        guard preview == nil, !frameIDs.isEmpty, layout != nil || !recipe.isRefused else { return }
+        guard !frameIDs.isEmpty, layout != nil || !recipe.isRefused else { return }
+        // A person's batch takes over the temporary canvas preview. The preview's own service is cancelled and remains
+        // visible as unwinding, but it no longer prevents the requested export from beginning.
+        cancelPreview()
+        let watermarkPlan = ExportWatermarkAssociation.batchPlan(for: recipe, explicit: watermarkPlan,
+                                                                 availability: watermarkRecipeAvailability)
         stop()
         discardFiles()
         var taken = Set<String>()
         // One date for the batch: a batch that runs past midnight names its files alike (issue #111).
         let today = Date()
-        let items: [Item] = frameIDs.compactMap { id in
+        var items: [Item] = frameIDs.compactMap { id in
             guard let f = library.frame(id) else { return nil }
             // A sheet: its picture as the sheet asks it, and the file the sheet's pixels.
             let sheet = layout.map { self.sheet(f, recipe, layout: $0) }
@@ -331,8 +357,34 @@ final class ExportService {
                         cappedFrom: made.plan.isCapped ? f.originalSize : nil, limit: limit(f, r))
         }
         guard !items.isEmpty else { return }
+        var neededWatermarkIDs = Set<UUID>()
+        for item in items {
+            guard let frame = library.frame(item.id) else { continue }
+            let edit = frame.filmedEdit
+            neededWatermarkIDs.formUnion(WatermarkRules.finished(edit, isComposite: frame.isComposite).map(\.mark))
+            neededWatermarkIDs.formUnion(WatermarkRules.base(edit, isComposite: frame.isComposite).map(\.mark))
+        }
+        if let watermarkPlan {
+            neededWatermarkIDs.formUnion(watermarkPlan.batchPlacements.map(\.mark))
+            for override in watermarkPlan.overrides.values {
+                if case .custom(let placements) = override { neededWatermarkIDs.formUnion(placements.map(\.mark)) }
+            }
+        }
+        let pixelSnapshot = watermarkSnapshot(neededWatermarkIDs)
+        let availableMarks = pixelSnapshot?.availableIDs ?? availableWatermarkMarks()
+        let frozenPlan = watermarkPlan?.snapshot(availableMarks: availableMarks)
+        if let frozenPlan {
+            for index in items.indices {
+                guard let frame = library.frame(items[index].id) else { continue }
+                let resolved = ExportWatermarkResolver.resolve(plan: frozenPlan, frameID: frame.id,
+                                                               edit: frame.filmedEdit, isComposite: frame.isComposite,
+                                                               availableMarks: frozenPlan.availableMarkIDs)
+                items[index].watermarkDiagnostics = resolved.diagnostics.map { $0.message(markName: watermarkName) }
+            }
+        }
         let folder = wroteFiles ? Self.scratchRoot.appendingPathComponent("\(getpid())-\(UUID().uuidString)", isDirectory: true) : nil
-        batch = Batch(recipe: recipe, items: items, layout: layout?.held, watermarkPlan: watermarkPlan?.snapshot(), folder: folder)
+        batch = Batch(recipe: recipe, items: items, layout: layout?.held, watermarkPlan: frozenPlan,
+                      watermarkPixels: pixelSnapshot, folder: folder)
         worker = Task { [weak self] in await self?.run() }
     }
 
@@ -379,6 +431,8 @@ final class ExportService {
     private func run() async {
         guard let count = batch?.items.count, let recipe = batch?.recipe else { return }
         let folder = batch?.folder
+        let watermarkPlan = batch?.watermarkPlan
+        let watermarkPixels = batch?.watermarkPixels
         for i in 0..<count {
             guard !Task.isCancelled, let item = batch?.items[i], var frame = library.frame(item.id) else { return }
             batch?.index = i
@@ -472,9 +526,9 @@ final class ExportService {
                     setWithoutLUT(i, ref.name)
                 }
                 // Every export bakes Edit's Light, Curve and Colour (design/v5 §3.5): the frame's layer as it stands.
-                let watermarkResolution = ExportWatermarkResolver.resolve(plan: batch?.watermarkPlan, frameID: frame.id,
+                let watermarkResolution = ExportWatermarkResolver.resolve(plan: watermarkPlan, frameID: frame.id,
                                                                            edit: frame.filmedEdit, isComposite: frame.isComposite,
-                                                                           availableMarks: availableWatermarkMarks())
+                                                                           availableMarks: watermarkPlan?.availableMarkIDs)
                 let order = ExportOrder(format: recipe.format, colour: recipe.colour, quality: recipe.quality,
                                         url: folder.appendingPathComponent(item.fileName), metadataFrom: picturesOnly ? nil : source,
                                         adjustments: adjustments,
@@ -482,7 +536,9 @@ final class ExportService {
                                         printCrop: made.plan.printCrop, gainMap: hdr.map, slideHeadroom: slideHeadroom,
                                         hdrLayout: recipe.hdrLayoutInEffect, ppi: sheet?.plan.ppi ?? made.plan.resolution?.ppi,
                                         sheet: sheet?.plan, watermarkResolution: watermarkResolution,
+                                        watermarkPixels: watermarkPixels,
                                         canvasPlan: ExportCanvasPlan(plan: made.plan, sheet: sheet?.plan, hasHDRGainMap: hdr.map))
+                batch?.items[i].canvasPlan = ExportCanvasPlan(plan: made.plan, sheet: sheet?.plan, hasHDRGainMap: hdr.map)
                 darkroom.prepareExport(job, frame: frame, source: source, isRAW: made.isRAW, plan: made.plan, order: order)
             }
             jobs[job.id] = item.id

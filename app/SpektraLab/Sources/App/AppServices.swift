@@ -185,6 +185,9 @@ final class AppServices {
         LensLibrary.shared.changed = { [weak self] in self?.lensDatabaseChanged() }
         exporter.finishedLayers = { [weak self] frame in self?.finishedLayers(frame) }
         exporter.availableWatermarkMarks = { [watermarks] in Set(watermarks.marks.map(\.id)) }
+        exporter.watermarkSnapshot = { [watermarks] ids in watermarks.pixelSnapshot(for: ids) }
+        exporter.watermarkName = { [watermarks] id in watermarks.info(id)?.name }
+        exporter.watermarkRecipeAvailability = { [watermarkRecipes] id in watermarkRecipes.availability(of: id) }
         exporter.cropIsFrame = { [settings] in settings.cropRemapsFrame }
         exporter.variantNumber = { [weak self] id in self?.macLibrary.variantNumber(of: id) }
         darkroom.originals = originals

@@ -727,6 +727,10 @@ func canvasPlanChecks(_ c: inout Checker) {
     c.expect(file.photo == export.output && file.canvas == export.output && file.photoRect == nil
              && file.turnsAfter == 1 && file.printCrop == crop && file.hasHDRGainMap,
              "a file preview carries the exact export output, turn, finished crop and HDR boundary")
+    let fitted = CGSize(width: 300, height: 200)
+    let container = CGSize(width: 1000, height: 600)
+    c.expect(file.watermarkOverlayRect(fitted: fitted, in: container) == CGRect(x: 350, y: 200, width: 300, height: 200),
+             "a file preview watermark overlay is centred exactly once inside the letterboxed image")
 
     var layout = PrintLayout(paper: .a4)
     layout.orientation = .landscape
@@ -735,6 +739,16 @@ func canvasPlanChecks(_ c: inout Checker) {
     c.expect(printed.photo == export.output && printed.canvas == sheet.sheet && printed.photoRect == sheet.picture
              && printed.turnsAfter == export.turnsAfter && printed.printCrop == crop,
              "a print-layout preview shares the export photograph and places it only in the writer's picture rectangle")
+    let photo = sheet.picture
+    let expected = CGRect(x: 350 + CGFloat(photo.minX) * 300 / CGFloat(printed.canvas.width),
+                           y: 200 + CGFloat(photo.minY) * 200 / CGFloat(printed.canvas.height),
+                           width: CGFloat(photo.width) * 300 / CGFloat(printed.canvas.width),
+                           height: CGFloat(photo.height) * 200 / CGFloat(printed.canvas.height))
+    let actual = printed.watermarkOverlayRect(fitted: fitted, in: container)
+    func near(_ left: CGFloat, _ right: CGFloat) -> Bool { abs(left - right) < 0.0001 }
+    c.expect(near(actual.minX, expected.minX) && near(actual.minY, expected.minY)
+             && near(actual.width, expected.width) && near(actual.height, expected.height),
+             "a print-layout watermark overlay scales the writer's photo rectangle without a second image offset")
 }
 
 @main

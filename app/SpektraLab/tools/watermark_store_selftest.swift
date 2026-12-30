@@ -216,13 +216,23 @@ func run(_ rules: Rules, quiet: Bool) -> (passed: Int, failed: [String]) {
     // The names the model reads, from any thread.
     expect(rebuilt.namesNow.exists(first.id) && !rebuilt.namesNow.exists(UUID()), "the library's names say which marks it has")
 
+    let unknownID = UUID()
+    let frozenPixels = rebuilt.pixelSnapshot(for: [first.id, unknownID])
+    expect(frozenPixels.availableIDs == [first.id] && frozenPixels.info(unknownID) == nil,
+           "a batch pixel snapshot keeps available IDs and does not invent a missing mark")
+    expect(frozenPixels.bitmap(first.id, width: 16) != nil, "the frozen PNG bytes can be rendered")
+
     // Delete.
+    try? Fixture.wide.write(to: rebuilt.fileURL(first.id))
     rebuilt.delete(first.id)
     expect(rebuilt.marks.map(\.id) == [second.id], "delete takes the entry")
     expect(!FileManager.default.fileExists(atPath: rebuilt.fileURL(first.id).path), "and the file")
     expect(!FileManager.default.fileExists(atPath: rebuilt.thumbnailURL(first.id).path), "and the thumbnail")
     expect(rebuilt.bitmap(first.id) == nil, "a deleted mark gives a renderer nothing")
     expect(WatermarkStore(folder: folder, caches: caches).marks.map(\.id) == [second.id], "and stays deleted")
+    expect(frozenPixels.info(first.id)?.sha256 == first.sha256 && frozenPixels.info(first.id)?.w == 120
+           && frozenPixels.bitmap(first.id, width: nil)?.width == 120 && frozenPixels.bitmap(unknownID, width: nil) == nil,
+           "replacing and deleting a PNG does not change the bytes or metadata frozen for a running batch")
 
     // An entry whose file is gone is dropped.
     try? FileManager.default.removeItem(at: rebuilt.fileURL(second.id))

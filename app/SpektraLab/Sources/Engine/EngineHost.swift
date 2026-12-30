@@ -120,6 +120,7 @@ final class EngineHost: FrameSource, @unchecked Sendable {
     struct Request: Sendable {
         /// An export's 水印 marks over its finished picture (`EngineRouter.prepareExport`, `WatermarkRules.finished`).
         var watermarks: [WatermarkPlacement] = []
+        var watermarkPixels: (any WatermarkPixels)? = nil
         /// 水印's 底片 marks, laid into this job's source before the engine opens it (`WatermarkBase.swift`): a single
         /// photograph's, the film on. In `sourceKey` (other pixels for the engine), never in `decodeKey`.
         var base: WatermarkComposite.Base? = nil
@@ -379,7 +380,8 @@ final class EngineHost: FrameSource, @unchecked Sendable {
             return copies ? UInt64(job.pricedOpen.width) * UInt64(job.pricedOpen.height) * 16 : 0
         }
         return WatermarkComposite.held(base.marks.placements, meters: WatermarkComposite.meters(r.wire), canvas: job.pricedOpen,
-                                       copies: copies && r.digital == nil ? job.pricedOpen : nil)     // Apple's decode is written in place
+                                       copies: copies && r.digital == nil ? job.pricedOpen : nil,
+                                       pixels: WatermarkComposite.pixelSource(r.watermarkPixels))     // Apple's decode is written in place
     }
 
     /// The job has ended, however: its answers are no longer needed.
@@ -825,7 +827,8 @@ final class EngineHost: FrameSource, @unchecked Sendable {
                                                      engineCut: WatermarkComposite.engineCut(wire: r.wire), turnsAfter: r.turnsAfter)
         let n = WatermarkComposite.base(base.marks, into: frame.buffer.contents().assumingMemoryBound(to: Float.self),
                                         width: frame.size.width, height: frame.size.height, channels: frame.channels,
-                                        placing: placing, white: WatermarkComposite.baseWhite(exposureEV: ev, whiteEV: whiteEV))
+                                        placing: placing, white: WatermarkComposite.baseWhite(exposureEV: ev, whiteEV: whiteEV),
+                                        pixels: WatermarkComposite.pixelSource(r.watermarkPixels))
         let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
         let metered = meter.map { String(format: " (the meter %+.2f, read before the mark)", $0) } ?? ""
         log.info("水印 底片: \(n) mark(s) into \(clean == nil ? "the decode, in place" : "the job's copy of the decode", privacy: .public), \(frame.size.width) x \(frame.size.height), white +\(whiteEV, format: .fixed(precision: 1)) EV over grey exposed \(ev, format: .fixed(precision: 2)) EV\(metered, privacy: .public), \(ms, format: .fixed(precision: 1)) ms")
@@ -935,7 +938,8 @@ final class EngineHost: FrameSource, @unchecked Sendable {
             let n = WatermarkComposite.baseOnDigital(base.marks, into: UnsafeMutableRawPointer(mutating: pixels.rgba16),
                                                      width: pixels.size.width, height: pixels.size.height, bytesPerRow: pixels.rowStridePixels * 8,
                                                      placing: WatermarkComposite.basePlacing(decoded: CGSize(width: pixels.size.width, height: pixels.size.height),
-                                                                                             engineCut: .default, turnsAfter: r.turnsAfter))
+                                                                                             engineCut: .default, turnsAfter: r.turnsAfter),
+                                                     pixels: WatermarkComposite.pixelSource(r.watermarkPixels))
             log.info("水印 底片: \(n) mark(s) on Apple's decode, in its film edge")
         }
         if let ask = r.plate, let plates {
@@ -1196,7 +1200,8 @@ final class EngineHost: FrameSource, @unchecked Sendable {
                 let cut = order.printCrop.map { $0.onFinished(CGSize(width: image.width, height: image.height)) }
                 let marks = WatermarkComposite.Marks(r.watermarks)
                 if marks != nil || cut != nil {
-                    let laid = try WatermarkComposite.finishedSaying(image, crop: cut, marks: marks)
+                    let laid = try WatermarkComposite.finishedSaying(image, crop: cut, marks: marks,
+                                                                      pixels: WatermarkComposite.pixelSource(r.watermarkPixels))
                     image = laid.image
                     if let m = marks {
                         log.info("\(order.url.lastPathComponent, privacy: .public): \(m.placements.count) watermark\(m.placements.count == 1 ? "" : "s", privacy: .public) laid \(laid.inPlace ? "in place" : "on a copy", privacy: .public)")
@@ -1320,7 +1325,8 @@ final class EngineHost: FrameSource, @unchecked Sendable {
         // SDR white in the file, as on the canvas. The marks are on `image` already, which the map is of.
         if var held = made, let marks = request(job.id).flatMap({ WatermarkComposite.Marks($0.watermarks) }) {
             WatermarkComposite.unboost(&held.map.codes, width: held.map.width, height: held.map.height, subsample: held.map.subsample,
-                                       marks: marks, placing: .whole(CGSize(width: image.width, height: image.height)))
+                                       marks: marks, placing: .whole(CGSize(width: image.width, height: image.height)),
+                                       pixels: WatermarkComposite.pixelSource(request(job.id)?.watermarkPixels))
             made = held
         }
         if let made {

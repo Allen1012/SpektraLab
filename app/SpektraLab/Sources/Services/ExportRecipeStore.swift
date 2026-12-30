@@ -199,6 +199,7 @@ final class ExportRecipeStore {
         case .tagsResolution?: return strictly(Bool.self)
         case .title?: return strictly(String.self)
         case .id?: return strictly(UUID.self)
+        case .watermarkRecipeID?: return strictly(UUID.self)
         case nil: return true
         }
     }

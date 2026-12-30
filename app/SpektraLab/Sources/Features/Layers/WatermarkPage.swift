@@ -12,6 +12,7 @@ struct WatermarkPage: View {
     @Environment(AppServices.self) private var model
     @State private var importing = false
     @State private var refusal: (name: String, refusal: WatermarkRefusal)?
+    @State private var recipeID: WatermarkRecipe.ID?
 
     private var store: WatermarkStore { model.watermarks }
     private var scope: OriginalWatermarkInspectorScope { OriginalWatermarkInspectorScope(session: session) }
@@ -19,7 +20,8 @@ struct WatermarkPage: View {
     var body: some View {
         ScrollView(.vertical) {
             VStack(spacing: 0) {
-                WatermarkInspectorPanel(scope: scope, store: store,
+                WatermarkInspectorPanel(scope: scope, store: store, recipeStore: model.watermarkRecipes,
+                                        selectedRecipeID: $recipeID,
                                         importPNG: { Task { @MainActor in await importWatermarkPNGs() } },
                                         importing: importing,
                                         stageNote: stageNote)
@@ -32,6 +34,19 @@ struct WatermarkPage: View {
             .padding(.bottom, 12)
         }
         .scrollIndicators(.hidden)
+        .onAppear {
+            #if DEBUG
+            MacLayersDrive.attachRecipeApply { id in
+                guard let recipe = model.watermarkRecipes.recipe(id) else { return }
+                if case .applied = session.applyWatermarkRecipe(recipe) { recipeID = id }
+            }
+            #endif
+        }
+        .onDisappear {
+            #if DEBUG
+            MacLayersDrive.detachRecipeApply()
+            #endif
+        }
         .alert(L("Can't Add"), isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } })) {
             Button(L("OK"), role: .cancel) {}
         } message: {

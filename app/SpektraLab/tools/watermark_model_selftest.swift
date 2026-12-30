@@ -598,6 +598,207 @@ func exportRecipeChecks(_ c: inout Checker) {
     c.expect(original.watermarks.map(\.mark) == [second, first], "resolving an export plan never writes source-picture watermarks")
 }
 
+func exportSessionChecks(_ c: inout Checker) {
+    func placed(_ mark: UUID, dx: Double = 0, dy: Double = 0, size: Double = 0.2,
+                stage: WatermarkStage = .full) -> WatermarkPlacement {
+        WatermarkPlacement(mark: mark, stage: stage, dx: dx, dy: dy, size: size)
+    }
+    let firstFrame = UUID(), secondFrame = UUID(), thirdFrame = UUID()
+    let firstMark = UUID(), secondMark = UUID(), thirdMark = UUID(), originalBaseMark = UUID(), originalFinishedMark = UUID()
+    let originalBase = placed(originalBaseMark, dx: 0.1, dy: 0.1, stage: .base)
+    let originalFinished = placed(originalFinishedMark, dx: 0.2, dy: 0.2)
+    var original = FrameEdit()
+    original.watermarks = [originalBase, originalFinished]
+    let originalWatermarks = original.watermarks
+    let allMarks: Set<UUID> = [firstMark, secondMark, thirdMark, originalBaseMark, originalFinishedMark]
+
+    var initial = ExportWatermarkPlan(mode: .append, batchPlacements: [placed(firstMark)])
+    var draft = ExportWatermarkDraft(plan: initial)
+    draft.perform { plan in
+        plan.updateCustom(for: firstFrame) { $0[0].dx = 0.4 }
+    }
+    let firstResolved = ExportWatermarkResolver.resolve(plan: draft.plan, frameID: firstFrame, edit: original,
+                                                        isComposite: false, availableMarks: allMarks)
+    let secondResolved = ExportWatermarkResolver.resolve(plan: draft.plan, frameID: secondFrame, edit: original,
+                                                         isComposite: false, availableMarks: allMarks)
+    c.expect(draft.plan.frameState(for: firstFrame) == .custom && draft.plan.frameState(for: secondFrame) == .followRecipe,
+             "S01: adjusting one picture creates a custom override only for that picture")
+    c.expect(firstResolved.exportFinishedMarks.first?.dx == 0.4 && secondResolved.exportFinishedMarks.first?.dx == 0,
+             "S01: the other picture keeps the unchanged batch default")
+
+    var skippedAppend = initial
+    skippedAppend.overrides[firstFrame] = .disabled
+    var skippedReplace = skippedAppend
+    skippedReplace.mode = .replace
+    let appendSkipped = ExportWatermarkResolver.resolve(plan: skippedAppend, frameID: firstFrame, edit: original,
+                                                        isComposite: false, availableMarks: allMarks)
+    let replaceSkipped = ExportWatermarkResolver.resolve(plan: skippedReplace, frameID: firstFrame, edit: original,
+                                                         isComposite: false, availableMarks: allMarks)
+    c.expect(appendSkipped.sourcePolicy == .original && appendSkipped.finishedMarks == [originalFinished]
+             && appendSkipped.exportFinishedMarks.isEmpty,
+             "S02: append plus disabled keeps both original stages and adds no export watermark")
+    c.expect(replaceSkipped.sourcePolicy == .suppress && replaceSkipped.finishedMarks.isEmpty
+             && !replaceSkipped.allowsFullRenderCache,
+             "S02: replace plus disabled suppresses original base and finished marks and rejects the old base cache")
+
+    var synced = initial
+    synced.overrides[firstFrame] = .custom([placed(secondMark, dx: 0.65)])
+    let otherCustom = placed(thirdMark, dy: 0.4)
+    synced.overrides[secondFrame] = .custom([otherCustom])
+    synced.overrides[thirdFrame] = .disabled
+    c.expect(synced.syncCustomToBatch(from: firstFrame),
+             "S03: the current custom adjustment can become the batch default")
+    c.expect(synced.batchPlacements.first?.dx == 0.65 && synced.frameState(for: firstFrame) == .followRecipe
+             && synced.overrides[secondFrame] == .custom([otherCustom])
+             && synced.frameState(for: thirdFrame) == .disabled && synced.customRecipeIDs[firstFrame] == nil,
+             "S03: syncing keeps every other custom and disabled state")
+
+    synced.overwriteAllOverrides(frameIDs: [firstFrame, secondFrame, thirdFrame])
+    c.expect((Set([firstFrame, secondFrame, thirdFrame])).allSatisfy { synced.frameState(for: $0) == .followRecipe },
+             "S04: a confirmed overwrite clears custom and disabled states back to the batch default")
+
+    var gesture = ExportWatermarkDraft(plan: initial)
+    gesture.beginInteraction()
+    gesture.perform { $0.updateCustom(for: firstFrame) { $0[0].dx = 0.2 } }
+    gesture.perform { $0.updateCustom(for: firstFrame) { $0[0].dx = 0.45 } }
+    gesture.endInteraction()
+    let finishedGesture = gesture.plan.overrides[firstFrame]
+    c.expect(gesture.canUndo && finishedGesture == .custom([WatermarkPlacement(id: initial.batchPlacements[0].id,
+                                                                          mark: firstMark, dx: 0.45, dy: 0, size: 0.2)]),
+             "S05: several pointer updates in one gesture become one custom change")
+    c.expect(gesture.undo() && gesture.plan == initial && gesture.redo()
+             && gesture.plan.overrides[firstFrame] == finishedGesture,
+             "S05: one undo and redo cover the whole gesture")
+    let retained = gesture.plan.snapshot()
+    gesture.clearHistory()
+    let historyWasEmpty = !gesture.canUndo && !gesture.canRedo
+    gesture.perform { $0.updateCustom(for: secondFrame) { $0[0].dy = 0.5 } }
+    c.expect(historyWasEmpty && gesture.canUndo && !gesture.canRedo && retained.overrides[secondFrame] == nil,
+             "S06: clearing private history leaves the frozen batch snapshot unchanged")
+    c.expect(original.watermarks == originalWatermarks,
+             "S05: export-only adjustments never change original FrameEdit watermarks")
+
+    let appendLabel = skippedAppend.watermarkAccessibilityLabel(frameState: .disabled, hasOriginalWatermarks: true)
+    let replaceLabel = skippedReplace.watermarkAccessibilityLabel(frameState: .disabled, hasOriginalWatermarks: true)
+    c.expect(appendLabel.contains(ExportWatermarkFrameState.disabled.title)
+             && appendLabel.contains(L("Original watermarks are still preserved"))
+             && replaceLabel.contains(L("Original watermarks will be replaced")),
+             "S07: accessibility labels distinguish skipping, preserving and replacing original watermarks")
+
+    var deletedDefault = initial
+    deletedDefault.recipeID = UUID()
+    deletedDefault.recipeStatus = .deleted
+    deletedDefault.overrides[firstFrame] = .custom([placed(secondMark)])
+    let customAfterDeletion = ExportWatermarkResolver.resolve(plan: deletedDefault, frameID: firstFrame, edit: original,
+                                                              isComposite: false, availableMarks: allMarks)
+    let followAfterDeletion = ExportWatermarkResolver.resolve(plan: deletedDefault, frameID: secondFrame, edit: original,
+                                                              isComposite: false, availableMarks: allMarks)
+    c.expect(customAfterDeletion.exportFinishedMarks.map(\.mark) == [secondMark]
+             && followAfterDeletion.exportFinishedMarks.isEmpty,
+             "a deleted default recipe disables following pictures but does not erase an explicit custom adjustment")
+
+    if let recoveredRecipe = WatermarkRecipe(name: "Recovered default", placements: [placed(thirdMark)]) {
+        var recovered = deletedDefault
+        c.expect(recovered.apply(recoveredRecipe, to: nil) && recovered.recipeID == recoveredRecipe.id
+                 && recovered.recipeStatus == .available && recovered.batchPlacements.first?.mark == thirdMark,
+                 "applying an available recipe replaces a deleted default and restores the batch default")
+    }
+
+    var clearedAssociation = deletedDefault
+    let retainedPlacements = clearedAssociation.batchPlacements
+    let retainedOverrides = clearedAssociation.overrides
+    let retainedMode = clearedAssociation.mode
+    clearedAssociation.clearBatchRecipeAssociation()
+    c.expect(clearedAssociation.recipeID == nil && clearedAssociation.recipeStatus == nil
+             && clearedAssociation.batchPlacements == retainedPlacements && clearedAssociation.overrides == retainedOverrides
+             && clearedAssociation.mode == retainedMode,
+             "clearing an export recipe association preserves the editable watermark draft")
+
+    let gone = UUID()
+    var missingCustom = initial
+    missingCustom.overrides[firstFrame] = .custom([placed(gone)])
+    let missing = ExportWatermarkResolver.resolve(plan: missingCustom, frameID: firstFrame, edit: original,
+                                                  isComposite: false, availableMarks: [])
+    c.expect(missing.exportFinishedMarks.isEmpty && missing.diagnostics.contains(.noAvailableMaterials)
+             && missing.diagnostics.contains(.missingMaterial(gone)),
+             "a custom picture whose PNGs are all missing reports both fixed diagnostics")
+
+    let off = ExportWatermarkResolver.resolve(plan: ExportWatermarkPlan(recipeStatus: .deleted), frameID: firstFrame,
+                                              edit: original, isComposite: false, availableMarks: [])
+    c.expect(off.sourcePolicy == .original && off.finishedMarks == [originalFinished] && off.diagnostics.isEmpty,
+             "off keeps original behaviour and does not resolve a deleted association")
+}
+
+@MainActor
+func exportAssociationChecks(_ c: inout Checker) {
+    func placed(_ mark: UUID) -> WatermarkPlacement { WatermarkPlacement(mark: mark, dx: 0, dy: 0, size: 0.2) }
+    let id = UUID()
+    let old = #"{"id":"5B1D0001-0000-4000-8000-53504B524543","format":"JPEG","size":{"longEdge":{"_0":2048}},"colour":"Display P3","quality":95,"destination":"Files"}"#
+    let oldRecipe = try? JSONDecoder().decode(ExportRecipe.self, from: Data(old.utf8))
+    let oldJSON = oldRecipe.flatMap { try? JSONEncoder().encode($0) }
+    let oldObject = oldJSON.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    c.expect(oldRecipe?.watermarkRecipeID == nil && oldObject?["watermarkRecipeID"] == nil,
+             "an old export recipe decodes without a watermark key and writes back without one")
+    var associated = ExportRecipe()
+    associated.watermarkRecipeID = id
+    let roundTrip = try? JSONDecoder().decode(ExportRecipe.self, from: JSONEncoder().encode(associated))
+    c.expect(roundTrip?.watermarkRecipeID == id && !associated.sameSettings(as: ExportRecipe()),
+             "a watermark association round-trips and changes sameSettings")
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("export-watermark-association-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let file = root.appendingPathComponent("watermark-recipes.json")
+    let store = WatermarkRecipeStore(url: file)
+    let placement = WatermarkPlacement(mark: UUID(), dx: 0.1, dy: 0.1, size: 0.2)
+    let saved = store.add(name: "Associated", placements: [placement])
+    c.expect(saved.map { ExportWatermarkAssociation.status(of: $0.id, in: store) } == .available,
+             "a live associated watermark recipe is available")
+    if let saved {
+        var exportRecipe = ExportRecipe()
+        exportRecipe.watermarkRecipeID = saved.id
+        let plan = ExportWatermarkAssociation.batchPlan(for: exportRecipe, explicit: nil,
+                                                        availability: { store.availability(of: $0) })
+        c.expect(plan?.mode == .append && plan?.recipeID == saved.id && plan?.recipeStatus == .available
+                 && plan?.batchPlacements.map(\.mark) == [placement.mark],
+                 "a direct export with an associated recipe freezes that recipe as its batch default")
+        let explicit = ExportWatermarkPlan()
+        c.expect(ExportWatermarkAssociation.batchPlan(for: exportRecipe, explicit: explicit,
+                                                      availability: { store.availability(of: $0) }) == explicit,
+                 "an explicit export-page draft takes precedence over the saved export-recipe association")
+        _ = store.remove(saved.id)
+        let deleted = ExportWatermarkAssociation.batchPlan(for: exportRecipe, explicit: nil,
+                                                           availability: { store.availability(of: $0) })
+        c.expect(deleted?.recipeID == saved.id && deleted?.recipeStatus == .deleted
+                 && deleted?.batchPlacements.isEmpty == true,
+                 "a direct export retains a deleted association and resolves it without export-only watermarks")
+    }
+    if let saved {
+        c.expect(ExportWatermarkAssociation.status(of: saved.id, in: store) == .deleted,
+                 "a deleted association remains identifiable as deleted")
+    }
+
+    let damagedID = UUID()
+    let damagedObject: [String: Any] = ["version": 1, "recipes": [["id": damagedID.uuidString, "name": "Damaged", "version": 99, "placements": []]]]
+    let damagedFile = root.appendingPathComponent("damaged.json")
+    try? JSONSerialization.data(withJSONObject: damagedObject).write(to: damagedFile)
+    let damaged = WatermarkRecipeStore(url: damagedFile)
+    c.expect(ExportWatermarkAssociation.status(of: damagedID, in: damaged) == .unreadable,
+             "a single unreadable associated recipe is not mistaken for deletion")
+    let brokenFile = root.appendingPathComponent("broken.json")
+    try? Data("not json".utf8).write(to: brokenFile)
+    let broken = WatermarkRecipeStore(url: brokenFile)
+    c.expect(ExportWatermarkAssociation.status(of: id, in: broken) == .unreadable,
+             "an unreadable library makes every association unreadable rather than deleted")
+
+    let missingMark = UUID()
+    let diagnostics = ExportWatermarkAssociation.diagnostics(recipeID: nil, status: nil,
+                                                            placements: [placed(missingMark)],
+                                                            availableMarks: [], markName: { _ in "Missing" })
+    c.expect(diagnostics.contains(.noAvailableMaterials) && diagnostics.contains(.missingMaterial(missingMark)),
+             "manual custom watermarks report missing material and no available material without a recipe association")
+}
+
 @MainActor
 func recipeStoreChecks(_ c: inout Checker) {
     let mark = UUID()
@@ -688,6 +889,8 @@ func inspectorScopeChecks(_ c: inout Checker) {
         remove: { id in draft.removeAll { $0.id == id }; selection.remove(id) },
         reorder: { id, delta in draft = WatermarkGeometry.reordered(draft, moving: id, by: delta) },
         change: { id, update in if let index = draft.firstIndex(where: { $0.id == id }) { update(&draft[index]); draft[index].stage = .full } },
+        applyRecipe: { recipe in recipe.applying(to: draft, preservingBase: false) },
+        appliedNotice: L("Watermark recipe applied to this export batch. Original pictures were not changed."),
         beginInteraction: {}, endInteraction: {})
 
     scope.add(added)
@@ -700,12 +903,138 @@ func inspectorScopeChecks(_ c: inout Checker) {
     scope.change(first) { $0.stage = .base }
     c.expect(draft.last?.stage == .full && !scope.allowsBaseStage,
              "the export inspector rejects Base and keeps every batch-draft layer on Full image")
+    scope.switchStage(first, to: .base)
+    c.expect(draft.last?.stage == .full,
+             "the export inspector refuses a direct Base stage request instead of writing it into the draft")
     while scope.canAdd { scope.add(added) }
     c.expect(draft.count == WatermarkGeometry.maxPerFrame && !scope.canAdd,
              "the export inspector exposes the same four-layer limit as original watermarks")
     scope.remove(first)
     c.expect(draft.count == WatermarkGeometry.maxPerFrame - 1 && original.count == 1,
              "deleting an export inspector layer remains isolated from original watermarks")
+}
+
+
+@MainActor
+func recipeWorkflowChecks(_ c: inout Checker) {
+    let originalMark = UUID(), recipeMark = UUID()
+    let oldFull = WatermarkPlacement(mark: originalMark, dx: 0.1, dy: 0.1, size: 0.2)
+    let base = WatermarkPlacement(mark: originalMark, stage: .base, dx: 0.2, dy: 0.2, size: 0.2)
+    let configured = WatermarkPlacement(mark: recipeMark, stage: .full, anchor: .tl, dx: 0.25, dy: 0.3,
+                                        size: 0.27, rotation: 0.4, opacity: 0.55, fill: "#D0342C")
+    guard let recipe = WatermarkRecipe(name: "Shared recipe", placements: [configured]) else {
+        c.expect(false, "the workflow fixture is a complete recipe")
+        return
+    }
+
+    let original = [oldFull, base]
+    let originalResult = recipe.applying(to: original, preservingBase: true)
+    if case .applied(let applied) = originalResult {
+        c.expect(applied.count == 2 && applied[0].id == base.id && applied[1].stage == .full,
+                 "applying a recipe to an original picture keeps base marks and replaces finished marks")
+        c.expect(applied[1].id != configured.id && applied[1].mark == configured.mark
+                 && applied[1].anchor == configured.anchor && applied[1].dx == configured.dx
+                 && applied[1].dy == configured.dy && applied[1].size == configured.size
+                 && applied[1].rotation == configured.rotation && applied[1].opacity == configured.opacity
+                 && applied[1].fill == configured.fill, "an applied recipe keeps its geometry, opacity and fill with fresh placement identity")
+    } else {
+        c.expect(false, "the original-picture recipe application succeeds")
+    }
+    c.expect(original == [oldFull, base], "recipe application does not mutate its input array")
+
+    let exportResult = recipe.applying(to: [oldFull, base], preservingBase: false)
+    if case .applied(let applied) = exportResult {
+        c.expect(applied.count == 1 && applied[0].stage == .full && applied[0].mark == recipeMark,
+                 "applying a recipe to an export replaces only the draft layers and never imports base marks")
+    } else {
+        c.expect(false, "the export recipe application succeeds")
+    }
+
+    let fourBase = (0..<4).map { _ in WatermarkPlacement(mark: originalMark, stage: .base, dx: 0.1, dy: 0.1, size: 0.2) }
+    c.expect(recipe.applying(to: fourBase, preservingBase: true) == .refused(.layerLimit),
+             "an original picture refuses a recipe that would exceed four total watermarks")
+
+    let missingRecipe = WatermarkRecipe(name: "Missing material", placements: [WatermarkPlacement(mark: UUID(), dx: 0.1, dy: 0.1, size: 0.2)])!
+    if case .applied(let missingApplied) = missingRecipe.applying(to: [], preservingBase: false) {
+        c.expect(missingApplied.count == 1 && missingApplied[0].mark == missingRecipe.placements[0].mark,
+                 "applying an existing recipe preserves a missing PNG reference for explicit diagnostics")
+    } else {
+        c.expect(false, "a complete existing recipe with a missing PNG remains applicable with its reference intact")
+    }
+
+    var draft = [oldFull]
+    let untouchedOriginal = [base, oldFull]
+    var selection = WatermarkSelectionState()
+    let scope = ExportWatermarkInspectorScope(
+        placements: { draft }, selection: { selection }, select: { selection.select($0) },
+        add: { _ in }, remove: { _ in }, reorder: { _, _ in }, change: { _, _ in },
+        applyRecipe: { recipe in
+            let result = recipe.applying(to: draft, preservingBase: false)
+            if case .applied(let next) = result { draft = next; selection.select(next[0].id) }
+            return result
+        }, appliedNotice: L("Watermark recipe applied to this export batch. Original pictures were not changed."),
+        beginInteraction: {}, endInteraction: {})
+    if case .applied = scope.applyRecipe(recipe) {} else { c.expect(false, "the export scope accepts a complete recipe") }
+    c.expect(draft.count == 1 && draft[0].mark == recipeMark && untouchedOriginal == [base, oldFull],
+             "the export recipe scope changes the batch draft and cannot change original watermarks")
+
+    let store = WatermarkRecipeStore(url: nil)
+    let editor = WatermarkRecipeEditor(store: store, selectedRecipeID: nil)
+    editor.name = "Shared recipe"
+    var current = [configured]
+    let saved = editor.saveAsNew(placements: current, availableMarks: [recipeMark])
+    c.expect(saved?.name == "Shared recipe" && editor.selectedRecipeID == saved?.id,
+             "saving from either scope selects the new recipe for later updates")
+    var moved = configured; moved.dx = 0.4
+    current = [moved]
+    c.expect(editor.update(placements: current, availableMarks: [recipeMark]),
+             "an applied or saved recipe remains updateable after its placements change")
+    let beforeRename = store.recipe(saved?.id ?? UUID())?.placements
+    editor.beginRename()
+    editor.renameDraft = "Renamed recipe"
+    c.expect(editor.commitRename(), "the shared editor renames through the same store operation")
+    c.expect(editor.selectedRecipe?.name == "Renamed recipe" && editor.selectedRecipe?.placements == beforeRename
+             && current == [moved], "renaming a recipe changes no placement data in storage or the active scope")
+    _ = store.rename(saved?.id ?? UUID(), to: "External rename")
+    editor.reconcile()
+    c.expect(editor.name == "External rename", "the shared editor follows a recipe renamed through another entry point")
+    if let savedID = saved?.id {
+        _ = store.remove(savedID)
+        editor.reconcile()
+    }
+    c.expect(editor.selectedRecipeID == saved?.id && editor.hasMissingSelection && editor.name.isEmpty,
+             "deleting the selected recipe preserves its association and reports the missing recipe")
+    c.expect(current == [moved], "recipe deletion leaves active placements intact")
+
+    c.expect(store.add(name: "Incomplete", placements: []) == nil && store.error == .incompletePlacements,
+             "an incomplete recipe produces the shared typed error")
+    c.expect(store.add(name: "Missing", placements: [configured], availableMarks: []) == nil
+             && store.error == .missingMaterials, "a new recipe with a missing PNG reference is refused with the shared typed error")
+
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("wm-recipe-errors-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let newerURL = root.appendingPathComponent("newer.json")
+    try? Data(#"{"version":99,"recipes":[]}"#.utf8).write(to: newerURL)
+    let newer = WatermarkRecipeStore(url: newerURL)
+    _ = newer.add(name: "Blocked", placements: [configured])
+    c.expect(newer.error == .newerVersion, "a newer recipe library keeps its specific read-only error after a refused save")
+
+    let damagedURL = root.appendingPathComponent("damaged.json")
+    try? Data("not json".utf8).write(to: damagedURL)
+    let damaged = WatermarkRecipeStore(url: damagedURL)
+    c.expect(damaged.error == .unreadable, "a damaged recipe library reports its specific read error")
+    damaged.clearProblem()
+    c.expect(damaged.error == .unreadable, "applying a recipe does not erase a damaged library's read error")
+    c.expect(damaged.add(name: "Recovered", placements: [configured])?.name == "Recovered"
+             && damaged.error == .unreadable,
+             "a repaired library can save while its original read problem remains visible")
+
+    let blocked = root.appendingPathComponent("blocked")
+    try? Data("file".utf8).write(to: blocked)
+    let unwritable = WatermarkRecipeStore(url: blocked.appendingPathComponent("watermark-recipes.json"))
+    c.expect(unwritable.add(name: "Blocked", placements: [configured]) == nil && unwritable.error == .writeFailed,
+             "an unwritable recipe location reports the same visible save error")
 }
 
 @main
@@ -720,10 +1049,13 @@ enum Main {
             geometryChecks(&c, r)
             ruleChecks(&c, r)
             exportRecipeChecks(&c)
+            exportSessionChecks(&c)
+            exportAssociationChecks(&c)
             recipeStoreChecks(&c)
             selectionStateChecks(&c)
             exportScopeChecks(&c)
             inspectorScopeChecks(&c)
+            recipeWorkflowChecks(&c)
             gestureChecks(&c, r)
             historyChecks(&c)
             return c

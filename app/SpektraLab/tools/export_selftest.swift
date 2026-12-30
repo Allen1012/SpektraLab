@@ -753,6 +753,13 @@ func printChecks(_ c: inout Checker, _ rules: PrintRules) {
     c.expect(loud?.ppi == 1200 && loud?.resolutionInEffect == 1200, "a PPI past 1200 is held to it")
     var tagged = ExportRecipe(); tagged.tagsResolution = true
     c.expect(!tagged.sameSettings(as: ExportRecipe()), "a recipe that tags its file is not the same as one that does not")
+    let watermarkID = UUID()
+    var associated = ExportRecipe(); associated.watermarkRecipeID = watermarkID
+    let associatedAgain = try? JSONDecoder().decode(ExportRecipe.self, from: JSONEncoder().encode(associated))
+    c.expect(associatedAgain?.watermarkRecipeID == watermarkID && !associated.sameSettings(as: ExportRecipe()),
+             "an export recipe's optional watermark association round-trips and participates in sameSettings")
+    c.expect(read != nil && read?.watermarkRecipeID == nil,
+             "the old export recipe fixture remains decodable without a watermark association")
 }
 
 // MARK: - the file

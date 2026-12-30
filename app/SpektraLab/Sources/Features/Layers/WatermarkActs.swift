@@ -42,6 +42,24 @@ extension OpenFrameSession {
         return p.id
     }
 
+    @discardableResult
+    func applyWatermarkRecipe(_ recipe: WatermarkRecipe) -> WatermarkRecipeApplicationResult {
+        guard !markActRefused() else { return .refused(.unavailable) }
+        switch recipe.applying(to: edit.watermarks, preservingBase: true) {
+        case .refused(let reason):
+            if reason == .layerLimit { maskNote = reason.message }
+            return .refused(reason)
+        case .applied(let next):
+            let applied = next.filter { $0.stage == .full }
+            maskNote = nil
+            change { $0.watermarks = next }
+            watermarkPick = applied.first?.id
+            watermarkSelected = watermarkPick != nil
+            maskPick = nil
+            return .applied(applied)
+        }
+    }
+
     /// ⌫, the row's 删除, the page's 删除: the placement goes, asking nothing (Undo brings it back). If it was picked,
     /// the shared canvas selection is cleared so it cannot expose controls for a removed placement.
     func removeWatermark(_ id: UUID) {

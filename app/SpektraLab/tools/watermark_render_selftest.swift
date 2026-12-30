@@ -264,6 +264,17 @@ func run(_ rules: Rules, quiet: Bool) -> Checks {
     let pixels = rules.pixels(store)
     let canvas = CGSize(width: 600, height: 400)
 
+    do {
+        let previous = WatermarkComposite.library
+        defer { WatermarkComposite.library = previous }
+        WatermarkComposite.library = pixels
+        let frozen = Liar(store, lie: .flip)
+        c.expect(WatermarkComposite.pixelSource(nil) === pixels,
+                 "a render without a frozen source reads the live watermark library")
+        c.expect(WatermarkComposite.pixelSource(frozen) === frozen,
+                 "a frozen export source takes precedence over the live watermark library")
+    }
+
     // Three placements: a corner, a turn of 37°, 40 % opacity (RFC-067 §4.1's parity three).
     let three = [
         WatermarkPlacement(mark: red.id, anchor: .br, dx: 0.20, dy: 0.12, size: 0.30),

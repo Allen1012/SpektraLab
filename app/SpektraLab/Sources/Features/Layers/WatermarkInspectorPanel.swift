@@ -1,4 +1,4 @@
-//  WatermarkInspectorPanel.swift — shared material, layer and property controls for watermark canvases.
+//  WatermarkInspectorPanel.swift — shared material, recipe, layer and property controls for watermark canvases.
 //
 //  The panel owns the common inspector presentation only. A scope determines whether an action is
 //  persisted through an original-frame history transaction or an in-memory export draft.
@@ -13,20 +13,29 @@ struct WatermarkInspectorPanel: View {
     let importing: Bool
     let message: String?
     let stageNote: (WatermarkPlacement) -> String?
+    let selectedRecipeID: Binding<WatermarkRecipe.ID?>
+    @State private var recipeEditor: WatermarkRecipeEditor
     @State private var opacityEditing = false
     @State private var colourTask: Task<Void, Never>?
 
-    init(scope: any WatermarkInspectorScope, store: WatermarkStore, importPNG: @escaping () -> Void,
+    init(scope: any WatermarkInspectorScope, store: WatermarkStore, recipeStore: WatermarkRecipeStore,
+         selectedRecipeID: Binding<WatermarkRecipe.ID?>, importPNG: @escaping () -> Void,
          importing: Bool = false, message: String? = nil,
          stageNote: @escaping (WatermarkPlacement) -> String? = { _ in nil }) {
         self.scope = scope; self.store = store; self.importPNG = importPNG; self.importing = importing
         self.message = message; self.stageNote = stageNote
+        let initialRecipeID = selectedRecipeID.wrappedValue
+        self.selectedRecipeID = selectedRecipeID
+        _recipeEditor = State(initialValue: WatermarkRecipeEditor(store: recipeStore,
+                                                                 selectedRecipeID: initialRecipeID))
     }
 
     var body: some View {
         let selected = selectedPlacement
         VStack(alignment: .leading, spacing: 0) {
             materials(selected)
+            FoldRule()
+            WatermarkRecipeControls(editor: recipeEditor, scope: scope, availableMarks: Set(store.marks.map(\.id)))
             FoldRule()
             layers
             if let selected {
@@ -48,6 +57,12 @@ struct WatermarkInspectorPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("watermark.inspector")
+        .onChange(of: recipeEditor.selectedRecipeID) { _, id in
+            if selectedRecipeID.wrappedValue != id { selectedRecipeID.wrappedValue = id }
+        }
+        .onChange(of: selectedRecipeID.wrappedValue) { _, id in
+            recipeEditor.selectRecipeID(id)
+        }
         .onDisappear { colourTask?.cancel(); scope.endInteraction() }
     }
 
@@ -144,8 +159,10 @@ struct WatermarkInspectorPanel: View {
                     WatermarkThumbnail(mark: placement.mark, cell: 3)
                         .frame(width: 28, height: 20)
                         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                    Text(store.mark(placement.mark)?.name ?? L("No watermarks yet"))
-                        .font(Theme.Font.ui(12.5, selected ? .semibold : .medium)).lineLimit(1)
+                    Text(store.mark(placement.mark)?.name ?? L("Some watermark PNGs are missing"))
+                        .font(Theme.Font.ui(12.5, selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Theme.onSelection : Theme.text)
+                        .lineLimit(1)
                     Spacer(minLength: 0)
                     Text("\(index + 1)").font(Theme.Font.ui(11, .medium).monospacedDigit()).foregroundStyle(Theme.dim)
                 }

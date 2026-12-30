@@ -51,7 +51,8 @@
    "Sources/Model/HalfFramePair.swift",
    "Sources/Model/DoubleExposure.swift",
    "Sources/Model/ExportRecipe.swift",
-   "Sources/Model/Watermark.swift",
+    "Sources/Model/Watermark*.swift",
+    "Sources/Model/ExportWatermark*.swift",
    "Sources/Engine/PictureMemory.swift"
   ]
  },

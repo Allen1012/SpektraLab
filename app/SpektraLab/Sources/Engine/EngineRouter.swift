@@ -1199,6 +1199,10 @@ final class EngineRouter {
                                                  longEdge: plan.decodeLongEdge, cut: nil, wire: wire, turnsAfter: shape.turnsAfter,
                                                  stamp: "", purpose: .export(order), piece: piece)
             request.watermarks = order.watermarkResolution?.finishedMarks ?? []
+            request.watermarkPixels = order.watermarkPixels
+            request.base = order.watermarkResolution?.sourcePolicy == .suppress ? nil
+                : WatermarkComposite.Base(edit, isComposite: frame.isComposite,
+                                         pixels: WatermarkComposite.pixelSource(order.watermarkPixels))
             guard hand(host, job, request) else { return false }
             note(job, piece: piece, frames: frames)
             return true
@@ -1216,6 +1220,10 @@ final class EngineRouter {
                                              stamp: "", purpose: .export(order), piece: piece,
                                              layers: layers(pair, piece: piece, look: edit))
             request.watermarks = order.watermarkResolution?.finishedMarks ?? []
+            request.watermarkPixels = order.watermarkPixels
+            request.base = order.watermarkResolution?.sourcePolicy == .suppress ? nil
+                : WatermarkComposite.Base(edit, isComposite: frame.isComposite,
+                                         pixels: WatermarkComposite.pixelSource(order.watermarkPixels))
             // Enable HDR: the map's curve is the session's that prints the pair (never rendered twice: no slide rendition).
             if order.gainMap { request.hdrCurve = HDRSessionCurve.request(for: edit) }
             guard hand(host, job, request) else { return false }
@@ -1244,12 +1252,16 @@ final class EngineRouter {
         // In replace mode it has no base marks and forbids a cache that may already contain them.
         let resolvedWatermarks = order.watermarkResolution
         if job.tier == .full, !order.gainMap, resolvedWatermarks?.allowsFullRenderCache != false {
-            request.fullRender = fullAsk(frame, plan: plan, source: source, isRAW: isRAW, lens: request.lens)
+            request.fullRender = fullAsk(frame, plan: plan, source: source, isRAW: isRAW, lens: request.lens,
+                                         watermarkPixels: order.watermarkPixels)
         }
         if !edit.appliesFilm { request.digital = plan.cut ?? (plan.engineCuts ? edit.geometry : .default) }
         request.plate = plateAsk(frame, edit: edit, longEdge: job.tier == .full ? nil : plan.decodeLongEdge, decode: plan.decodeLongEdge, cut: plan.cut)
         request.watermarks = resolvedWatermarks?.finishedMarks ?? WatermarkRules.finished(edit, isComposite: frame.isComposite)
-        request.base = resolvedWatermarks?.sourcePolicy == .suppress ? nil : WatermarkComposite.Base(edit, isComposite: frame.isComposite)
+        request.watermarkPixels = order.watermarkPixels
+        request.base = resolvedWatermarks?.sourcePolicy == .suppress ? nil
+            : WatermarkComposite.Base(edit, isComposite: frame.isComposite,
+                                     pixels: WatermarkComposite.pixelSource(order.watermarkPixels))
         // 修复's repairs, healed into the export's own decode, in place, before its marks.
         request.repair = repairAsk(frame, edit: edit, longEdge: plan.decodeLongEdge, cut: plan.cut)
         guard hand(host, job, request) else { return false }
@@ -1298,15 +1310,21 @@ final class EngineRouter {
     /// the size, the file and the engine — everything an export's render is,
     /// and nothing that is made after it (Edit's layer, its crop, the file's
     /// colour space). Nil for a half-frame pair, and where nothing is kept.
-    func fullAsk(_ frame: LibraryFrame, plan: ExportPlan, source: URL, isRAW: Bool, lens given: LensResolution? = nil) -> FullRender.Ask? {
-        if RawDecoderChoice.override == nil { return RawDecoderChoice.resolving(source) { fullAsk(frame, plan: plan, source: source, isRAW: isRAW, lens: given) } }
+    func fullAsk(_ frame: LibraryFrame, plan: ExportPlan, source: URL, isRAW: Bool, lens given: LensResolution? = nil,
+                 watermarkPixels: WatermarkPixels? = nil) -> FullRender.Ask? {
+        if RawDecoderChoice.override == nil {
+            return RawDecoderChoice.resolving(source) {
+                fullAsk(frame, plan: plan, source: source, isRAW: isRAW, lens: given, watermarkPixels: watermarkPixels)
+            }
+        }
         guard !frame.isComposite, makesPictures, let folder = originals?.copies.proxyFolder else { return nil }
         let wire = exportWire(frame, plan: plan, full: true)
         // The answer the kept render is decoded with (`prepareFullView` hands it on): the stamp names it.
         let lens = given ?? (isRAW ? LensResolver.current(source, fileName: frame.fileName, decode: frame.edit.decode) : nil)
         let stamp = DevelopStamp.of(wire: wire, cut: plan.cut, turns: plan.turnsAfter, decode: frame.edit.decode, isRAW: isRAW,
                                     longEdge: plan.decodeLongEdge ?? 0, engine: identity, origin: frame.stampOrigin,
-                                    lens: lens?.word ?? "", base: WatermarkComposite.Base.word(frame.edit, isComposite: frame.isComposite),
+                                    lens: lens?.word ?? "", base: WatermarkComposite.Base.word(frame.edit, isComposite: frame.isComposite,
+                                                                                               pixels: WatermarkComposite.pixelSource(watermarkPixels)),
                                     repair: RepairRules.word(frame.edit, isComposite: frame.isComposite))
             + "|\(plan.engineCanvas.width)x\(plan.engineCanvas.height)|\(source.lastPathComponent)"
         return FullRender.Ask(url: folder.appendingPathComponent(FullRender.fileName(frame: frame.id, stamp: stamp)), stamp: stamp, lens: lens)

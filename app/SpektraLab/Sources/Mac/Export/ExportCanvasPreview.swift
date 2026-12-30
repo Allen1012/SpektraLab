@@ -11,6 +11,7 @@ import SwiftUI
 @Observable
 final class ExportCanvasPreviewState {
     private(set) var image: CGImage?
+    private(set) var canvasPlan: ExportCanvasPlan?
     private(set) var problem: String?
     private(set) var loading = false
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -40,12 +41,14 @@ final class ExportCanvasPreviewState {
                 var backgroundPlan = watermarkPlan
                 backgroundPlan?.batchPlacements = []
                 backgroundPlan?.overrides = [:]
-                let result = try await exporter.withPreview(frameID, recipe: recipe, sheet: layout, watermarkPlan: backgroundPlan) { item in
+                let result: (CGImage, ExportCanvasPlan?)? = try await exporter.withPreview(frameID, recipe: recipe, sheet: layout, watermarkPlan: backgroundPlan) { item in
                     guard let url = item.file else { throw PreviewFailure.notWritten }
-                    return try await Task.detached(priority: .userInitiated) { try ExportCanvasPreviewBitmap.read(url) }.value
+                    let image = try await Task.detached(priority: .userInitiated) { try ExportCanvasPreviewBitmap.read(url) }.value
+                    return (image, item.canvasPlan)
                 }
                 guard !Task.isCancelled, self?.ticket == next else { return }
-                self?.image = result
+                self?.image = result?.0
+                self?.canvasPlan = result?.1
                 self?.problem = result == nil ? L("The export preview could not be made") : nil
                 self?.loading = false
             } catch {
@@ -60,6 +63,7 @@ final class ExportCanvasPreviewState {
         task?.cancel()
         task = nil
         exporter.cancelPreview()
+        canvasPlan = nil
         loading = false
     }
 
@@ -90,6 +94,7 @@ struct ExportCanvasPreview: View {
     let refreshID: UUID
     let watermarkPlan: ExportWatermarkPlan?
     let overlayPlacements: [WatermarkPlacement]
+    var interactive = true
     @Binding var selectedPlacement: UUID?
     @Binding var selectionVisible: Bool
     let draftChanged: (UUID, WatermarkPlacement) -> Void
@@ -118,10 +123,13 @@ struct ExportCanvasPreview: View {
                             .resizable()
                             .interpolation(.high)
                             .frame(width: fitted.width, height: fitted.height)
+                        let overlayRect = overlayRect(in: fitted, container: geo.size)
                         ExportWatermarkCanvasStage(placements: overlayPlacements, selected: $selectedPlacement,
                                                     selectedVisible: $selectionVisible, store: model.watermarks, changed: draftChanged,
                                                     interactionChanged: interactionChanged)
-                            .frame(width: fitted.width, height: fitted.height)
+                            .frame(width: overlayRect.width, height: overlayRect.height)
+                            .position(x: overlayRect.midX, y: overlayRect.midY)
+                            .allowsHitTesting(interactive)
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
                 } else if state.loading {
@@ -143,5 +151,13 @@ struct ExportCanvasPreview: View {
         .onDisappear { state.cancel(exporter: exporter) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("Export Preview"))
+    }
+
+    private func overlayRect(in fitted: CGSize, container: CGSize) -> CGRect {
+        if let plan = state.canvasPlan {
+            return plan.watermarkOverlayRect(fitted: fitted, in: container)
+        }
+        let origin = CGPoint(x: (container.width - fitted.width) / 2, y: (container.height - fitted.height) / 2)
+        return CGRect(origin: origin, size: fitted)
     }
 }

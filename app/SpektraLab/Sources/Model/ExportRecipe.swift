@@ -29,7 +29,8 @@ struct ExportRecipe: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// The keys as they are written: renaming a property must not move its key.
     enum CodingKeys: String, CodingKey {
         case id = "id", title = "title", format = "format", size = "size", colour = "colour", quality = "quality",
-            destination = "destination", naming = "naming", ppi = "ppi", tagsResolution = "resolution"
+            destination = "destination", naming = "naming", ppi = "ppi", tagsResolution = "resolution",
+            watermarkRecipeID = "watermarkRecipeID"
     }
     enum Format: String, Codable, CaseIterable, Sendable {
         case jpeg = "JPEG", heif = "HEIF", png = "PNG", tiff = "TIFF"
@@ -164,6 +165,7 @@ struct ExportRecipe: Codable, Equatable, Hashable, Sendable, Identifiable {
     /// Resolution's switch: the file carries `ppi`. Off, it carries none, as every export before 2.5.0; a print size
     /// tags its file whatever this says (`resolutionInEffect`). A recipe kept before 2.5.0 has neither key: off, 300.
     var tagsResolution = false
+    var watermarkRecipeID: UUID? = nil
 
     /// The PPI the file is tagged at, as asked: a print's, or Resolution's where its switch is on; nil, none. What is
     /// written can be lower, where the picture has fewer pixels than the print asks (`ExportPlan.resolution`).
@@ -203,7 +205,7 @@ struct ExportRecipe: Codable, Equatable, Hashable, Sendable, Identifiable {
         format == other.format && size == other.size && colour == other.colour
             && (!format.takesQuality || quality == other.quality) && destination == other.destination
             && naming.chosen == other.naming.chosen && naming.separator == other.naming.separator
-            && resolutionInEffect == other.resolutionInEffect
+            && resolutionInEffect == other.resolutionInEffect && watermarkRecipeID == other.watermarkRecipeID
     }
 
     /// The recipes the app starts with. Their ids are fixed, so a library that
@@ -503,6 +505,7 @@ extension ExportRecipe {
         // 2.5.0's Resolution: held to the field's range, and a print's measures to theirs (`PrintSize.held`).
         ppi = ((try? c.decode(Int.self, forKey: .ppi)) ?? ppi).clamped(to: PrintMeasure.ppiRange)
         tagsResolution = (try? c.decode(Bool.self, forKey: .tagsResolution)) ?? tagsResolution
+        watermarkRecipeID = try? c.decodeIfPresent(UUID.self, forKey: .watermarkRecipeID)
         if case .print(let p) = size { size = .print(p.held) }
     }
 
@@ -523,6 +526,7 @@ extension ExportRecipe {
         if naming != Naming() { try c.encode(naming, forKey: .naming) }
         if ppi != PrintMeasure.defaultPPI { try c.encode(ppi, forKey: .ppi) }
         if tagsResolution { try c.encode(tagsResolution, forKey: .tagsResolution) }
+        try c.encodeIfPresent(watermarkRecipeID, forKey: .watermarkRecipeID)
     }
 }
 

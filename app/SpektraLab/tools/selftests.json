@@ -1469,6 +1469,7 @@
     "$src/Model/Stock.swift",
     "$here/tools/selftest_theme_shim.swift",
     "$src/Services/WatermarkStore.swift",
+    "$src/Services/WatermarkPixelSnapshot.swift",
     "$here/tools/watermark_store_selftest.swift"
    ],
    "run": "\"$out/watermark_store_selftest\" && \"$out/watermark_store_selftest\" --self-test",
@@ -1488,6 +1489,9 @@
     "$src/Model/FrameEdit.swift",
     "$src/Model/Watermark.swift",
     "$src/Model/WatermarkRecipe.swift",
+    "$src/Model/ExportWatermarkDraft.swift",
+    "$src/Model/ExportWatermarkAssociation.swift",
+    "$src/Model/WatermarkRecipeEditor.swift",
     "$src/Model/LocalLayers.swift",
     "$src/Model/WatermarkSelectionState.swift",
     "$src/Model/Adjustments.swift",

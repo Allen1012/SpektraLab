@@ -43,6 +43,7 @@ struct RecipeChips: View {
     @Binding var recipe: ExportRecipe
     /// What a recipe's settings become before the sheet takes them (`ExportSheet.opening`).
     var admit: (ExportRecipe) -> ExportRecipe = { $0 }
+    var onSelect: ((ExportRecipe) -> Void)? = nil
     /// The chips in lines, wrapped at the row's width, in place of the host's
     /// scrolled row: a window's sheet (`ExportSheet`).
     var wraps = false
@@ -77,7 +78,11 @@ struct RecipeChips: View {
         ChipFlow(spacing: 8, lineSpacing: 8) {
             ForEach(store.recipes) { saved in
                 wholeChip(saved.name, on: saved.id == recipe.id) {
-                    withAnimation(.easeOut(duration: 0.15)) { recipe = admit(saved) }
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        let admitted = admit(saved)
+                        recipe = admitted
+                        onSelect?(admitted)
+                    }
                 }
                 .contextMenu { menu(saved) }
             }
@@ -99,7 +104,11 @@ struct RecipeChips: View {
                 HStack(spacing: 8) {
                     ForEach(store.recipes) { saved in
                         chip(saved.name, on: saved.id == recipe.id) {
-                            withAnimation(.easeOut(duration: 0.15)) { recipe = admit(saved) }
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                let admitted = admit(saved)
+                                recipe = admitted
+                                onSelect?(admitted)
+                            }
                         }
                         .contextMenu { menu(saved) }
                     }

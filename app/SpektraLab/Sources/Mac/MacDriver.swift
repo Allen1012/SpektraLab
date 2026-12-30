@@ -11,6 +11,9 @@
 //      notifyutil -p com.spektralab.mac.drive.export      # Export, for the selected frame
 //      notifyutil -p com.spektralab.mac.drive.export.strip  # the develop page's Export: the filmstrip's chosen frames
 //      notifyutil -p com.spektralab.mac.drive.export.go   # the Export page's Export, into <home>/Exported
+//      notifyutil -p com.spektralab.mac.drive.export.watermark.replace   # the Export page's watermark mode (.off, .append)
+//      notifyutil -p com.spektralab.mac.drive.export.watermark.recipe.first   # its first watermark recipe
+//      notifyutil -p com.spektralab.mac.drive.watermark.original.recipe.first   # the original-picture page's first recipe
 //      notifyutil -p com.spektralab.mac.drive.filmedge    # the selected frame: Film Edge and Date Back on
 //      notifyutil -p com.spektralab.mac.drive.dateonly    # the selected frame: Date Back alone, no film edge
 //      notifyutil -p com.spektralab.mac.drive.plain       # the selected frame: both off
@@ -435,7 +438,33 @@ enum MacDriver {
             ("curve.end.right", { _ in NotificationCenter.default.post(name: curveStep, object: "end.right") }),
             ("lighttable", { m in m.router.dismissAllSheets(); m.router.dismissCover(); m.router.toLibrary(); m.router.open(.lightTable) }),
         ]
-        for (name, step) in steps {
+        let watermarkSteps: [(String, @MainActor (AppServices) -> Void)] = [
+            ("export.watermark.off", { _ in driveExportWatermark(.off) }),
+            ("export.watermark.append", { _ in driveExportWatermark(.append) }),
+            ("export.watermark.replace", { _ in driveExportWatermark(.replace) }),
+            ("export.watermark.recipe.first", { m in driveFirstExportWatermarkRecipe(m) }),
+            ("watermark.original.recipe.first", { m in driveFirstOriginalWatermarkRecipe(m) }),
+            ("export.watermark.current.adjust.first", { _ in driveExportWatermarkSession("current.adjust.first") }),
+            ("export.watermark.current.adjust.second", { _ in driveExportWatermarkSession("current.adjust.second") }),
+            ("export.watermark.current.gesture", { _ in driveExportWatermarkSession("current.gesture") }),
+            ("export.watermark.current.restore", { _ in driveExportWatermarkSession("current.restore") }),
+            ("export.watermark.current.skip", { _ in driveExportWatermarkSession("current.skip") }),
+            ("export.watermark.current.sync", { _ in driveExportWatermarkSession("current.sync") }),
+            ("export.watermark.overwrite", { _ in driveExportWatermarkSession("overwrite") }),
+            ("export.watermark.undo", { _ in driveExportWatermarkSession("undo") }),
+            ("export.watermark.redo", { _ in driveExportWatermarkSession("redo") }),
+            ("export.watermark.target.current", { _ in driveExportWatermarkSession("target.current") }),
+            ("export.watermark.target.batch", { _ in driveExportWatermarkSession("target.batch") }),
+            ("export.watermark.associate.first", { _ in driveExportWatermarkSession("associate.first") }),
+            ("export.watermark.associate.none", { _ in driveExportWatermarkSession("associate.none") }),
+            ("export.watermark.apply.first", { _ in driveExportWatermarkSession("apply.first") }),
+            ("export.watermark.state", { _ in driveExportWatermarkSession("state") }),
+            ("export.watermark.focus.0", { _ in driveExportWatermarkSession("focus.0") }),
+            ("export.watermark.focus.1", { _ in driveExportWatermarkSession("focus.1") }),
+            ("export.watermark.focus.2", { _ in driveExportWatermarkSession("focus.2") }),
+            ("export.watermark.focus.3", { _ in driveExportWatermarkSession("focus.3") }),
+        ]
+        for (name, step) in steps + watermarkSteps {
             var token: Int32 = 0
             notify_register_dispatch("com.spektralab.mac.drive" + MacWindowCapture.notifyTag(arguments) + "." + name, &token, .main) { _ in
                 MainActor.assumeIsolated {
@@ -445,6 +474,25 @@ enum MacDriver {
             }
             tokens.append(token)
         }
+    }
+
+    private static func driveExportWatermarkSession(_ command: String) {
+        let result = MacExportCheck.driveWatermarkSession(command)
+        print("drive export.watermark.\(command): \(result ?? "no export watermark session")")
+    }
+
+    private static func driveExportWatermark(_ mode: ExportWatermarkApplyMode, recipe: WatermarkRecipe? = nil) {
+        _ = MacExportCheck.driveWatermark(mode, recipe: recipe)
+    }
+
+    private static func driveFirstExportWatermarkRecipe(_ model: AppServices) {
+        guard let recipe = model.watermarkRecipes.recipes.first else { return }
+        driveExportWatermark(.replace, recipe: recipe)
+    }
+
+    private static func driveFirstOriginalWatermarkRecipe(_ model: AppServices) {
+        guard let recipe = model.watermarkRecipes.recipes.first else { return }
+        _ = MacLayersDrive.driveRecipe(recipe.id)
     }
 
     /// Settings on `section` (and on General's Supporters): asked of the page that is up, and of the one a

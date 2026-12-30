@@ -80,8 +80,29 @@ struct ExportOrder: Equatable, Sendable {
     var sheet: PrintSheetPlan? = nil
     /// The one frozen answer for export-only watermarks. Nil preserves the exact pre-feature path.
     var watermarkResolution: ResolvedExportWatermarks? = nil
+    var watermarkPixels: (any WatermarkPixels)? = nil
     /// The final photo or sheet canvas. It is shared with the asynchronous export preview.
     var canvasPlan: ExportCanvasPlan? = nil
+
+    static func == (lhs: ExportOrder, rhs: ExportOrder) -> Bool {
+        lhs.format == rhs.format && lhs.colour == rhs.colour && lhs.quality == rhs.quality
+            && lhs.url == rhs.url && lhs.metadataFrom == rhs.metadataFrom
+            && lhs.adjustments == rhs.adjustments && lhs.layers == rhs.layers
+            && lhs.printCrop == rhs.printCrop && lhs.gainMap == rhs.gainMap
+            && lhs.slideHeadroom == rhs.slideHeadroom && lhs.hdrLayout == rhs.hdrLayout
+            && lhs.ppi == rhs.ppi && lhs.sheet == rhs.sheet
+            && lhs.watermarkResolution == rhs.watermarkResolution
+            && samePixels(lhs.watermarkPixels, rhs.watermarkPixels)
+            && lhs.canvasPlan == rhs.canvasPlan
+    }
+
+    private static func samePixels(_ lhs: (any WatermarkPixels)?, _ rhs: (any WatermarkPixels)?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil): true
+        case let (left?, right?): ObjectIdentifier(left) == ObjectIdentifier(right)
+        default: false
+        }
+    }
 }
 
 /// What became of an export job's file.

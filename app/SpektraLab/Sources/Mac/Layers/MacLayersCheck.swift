@@ -27,6 +27,16 @@ import UIKit
 
 @MainActor
 enum MacLayersDrive {
+    private static var recipeApply: ((UUID) -> Void)?
+
+    static func attachRecipeApply(_ drive: @escaping (UUID) -> Void) { recipeApply = drive }
+    static func detachRecipeApply() { recipeApply = nil }
+    static func driveRecipe(_ id: UUID) -> Bool {
+        guard let recipeApply else { return false }
+        recipeApply(id)
+        return true
+    }
+
     /// The frame the develop page shows, and its session.
     static func open(_ model: AppServices) -> (id: LibraryFrame.ID, session: OpenFrameSession)? {
         guard case .develop(let id)? = MacShellPath.develop(model.router.path), let session = model.openSession(id) else { return nil }

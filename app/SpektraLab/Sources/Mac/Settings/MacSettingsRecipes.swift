@@ -17,6 +17,7 @@ import SwiftUI
 struct MacSettingsRecipes: View {
     @Environment(ExportRecipeStore.self) private var recipes
     @Environment(AppSettings.self) private var settings
+    @Environment(AppServices.self) private var model
 
     @State private var shown: ExportRecipe.ID?
     @State private var name = ""
@@ -137,11 +138,39 @@ struct MacSettingsRecipes: View {
                 naming(draft)
             }
             .macSettingsItem("Naming")
-            MacSettingsRow(label: L("Save to"), last: true) {
+            MacSettingsRow(label: L("Save to")) {
                 MacSettingsPopUp(label: L("Save to"), options: ExportRecipe.Destination.allCases.map { ($0, $0.shownTitle) },
                                  selection: draft.destination)
             }
             .macSettingsItem("Save to")
+            MacSettingsRow(label: L("Watermark"), caption: watermarkAssociationCaption(draft.wrappedValue), last: true) {
+                MacSettingsPopUp(label: L("Export recipe default watermark"),
+                                 options: [(nil, L("No associated watermark recipe"))]
+                                    + model.watermarkRecipes.recipes.map { (Optional($0.id), $0.name) },
+                                 selection: draft.watermarkRecipeID,
+                                 other: draft.wrappedValue.watermarkRecipeID.map(watermarkRecipeTitle))
+                .accessibilityIdentifier("mac.settings.recipe.watermark.association")
+            }
+            .macSettingsItem("Watermark")
+        }
+    }
+
+    private func watermarkRecipeTitle(_ id: WatermarkRecipe.ID) -> String {
+        switch model.watermarkRecipes.availability(of: id) {
+        case .available(let recipe): return recipe.name
+        case .deleted: return ExportWatermarkDiagnostic.deletedRecipe.message()
+        case .unreadable: return ExportWatermarkDiagnostic.unreadableRecipe.message()
+        }
+    }
+
+    private func watermarkAssociationCaption(_ recipe: ExportRecipe) -> String {
+        guard let id = recipe.watermarkRecipeID else {
+            return L("No watermark recipe is associated with this export recipe.")
+        }
+        switch ExportWatermarkAssociation.status(of: id, in: model.watermarkRecipes) {
+        case .available: return L("Export uses this watermark recipe as the batch default.")
+        case .deleted: return ExportWatermarkDiagnostic.deletedRecipe.message()
+        case .unreadable: return ExportWatermarkDiagnostic.unreadableRecipe.message()
         }
     }
 

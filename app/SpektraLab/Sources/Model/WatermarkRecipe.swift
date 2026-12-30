@@ -1,9 +1,10 @@
-//  WatermarkRecipe.swift — reusable export-only watermark recipes and a frozen batch plan.
+//  WatermarkRecipe.swift — reusable watermark recipes and a frozen export batch plan.
 //
 //  A recipe is not an edit: it names one to four finished-picture placements that can be
-//  reused across exports. `ExportWatermarkPlan` is the separate, value-semantic snapshot
-//  that an ExportService batch owns. Keeping those concepts apart prevents an export-page
-//  choice from changing `FrameEdit.watermarks` or a running batch from reading mutable storage.
+//  reused in original-picture editing and export batches. `ExportWatermarkPlan` is the
+//  separate, value-semantic snapshot that an ExportService batch owns. Keeping those concepts
+//  apart prevents an export-page choice from changing `FrameEdit.watermarks` or a running batch
+//  from reading mutable storage.
 
 import Foundation
 
@@ -22,7 +23,7 @@ enum ExportWatermarkApplyMode: String, Codable, CaseIterable, Hashable, Sendable
     }
 }
 
-/// A named, reusable list of finished-picture watermark placements.
+/// A named, reusable list of finished-picture watermark placements for editing or export.
 struct WatermarkRecipe: Codable, Equatable, Hashable, Sendable, Identifiable {
     static let currentVersion = 1
 
@@ -91,6 +92,42 @@ struct WatermarkRecipe: Codable, Equatable, Hashable, Sendable, Identifiable {
     }
 }
 
+enum WatermarkRecipeApplicationError: Error, Equatable, Sendable {
+    case layerLimit, incomplete, unavailable
+
+    var message: String {
+        switch self {
+        case .layerLimit: return L("A photo holds at most 4 watermarks.")
+        case .incomplete: return L("Choose a PNG watermark before saving a recipe")
+        case .unavailable: return L("Watermarks can't be edited on this picture.")
+        }
+    }
+}
+
+enum WatermarkRecipeApplicationResult: Equatable, Sendable {
+    case applied([WatermarkPlacement])
+    case refused(WatermarkRecipeApplicationError)
+}
+
+extension WatermarkRecipe {
+    func instantiatedPlacements() -> [WatermarkPlacement] {
+        placements.map { placement in
+            var next = placement
+            next.id = UUID()
+            next.stage = .full
+            return next
+        }
+    }
+
+    func applying(to current: [WatermarkPlacement], preservingBase: Bool) -> WatermarkRecipeApplicationResult {
+        guard Self.isComplete(placements) else { return .refused(.incomplete) }
+        let kept = preservingBase ? current.filter { $0.stage == .base } : []
+        let next = kept + instantiatedPlacements()
+        guard next.count <= WatermarkGeometry.maxPerFrame else { return .refused(.layerLimit) }
+        return .applied(next)
+    }
+}
+
 /// A non-persisted geometry starter. It becomes a recipe only after a PNG is selected.
 enum WatermarkGeometryTemplate: String, CaseIterable, Hashable, Sendable, Identifiable {
     case topLeft, topRight, bottomRight, bottomLeftWhite, centreProof
@@ -137,21 +174,51 @@ enum WatermarkGeometryTemplate: String, CaseIterable, Hashable, Sendable, Identi
     }
 }
 
-/// Reserved for the second phase. First phase only creates plans without overrides.
 enum ExportWatermarkOverride: Equatable, Hashable, Sendable {
     case followRecipe
     case custom([WatermarkPlacement])
     case disabled
 }
 
+enum ExportWatermarkRecipeStatus: Equatable, Hashable, Sendable {
+    case available, deleted, unreadable
+}
+
+enum ExportWatermarkDiagnostic: Equatable, Hashable, Sendable {
+    case missingMaterial(UUID)
+    case noAvailableMaterials
+    case layerLimit(Int)
+    case deletedRecipe
+    case unreadableRecipe
+
+    func message(markName: (UUID) -> String? = { _ in nil }) -> String {
+        switch self {
+        case .missingMaterial(let id):
+            return L("Missing watermark PNG: \(markName(id) ?? id.uuidString)")
+        case .noAvailableMaterials:
+            return L("No watermark materials are available")
+        case .layerLimit(let count):
+            return L("\(count) watermark layers exceed the four-layer limit and will not be exported.")
+        case .deletedRecipe:
+            return L("The default watermark recipe was deleted")
+        case .unreadableRecipe:
+            return L("The default watermark recipe is unreadable")
+        }
+    }
+}
+
 /// The export page's value-semantic state. `snapshot()` is deliberately explicit at the batch boundary.
 struct ExportWatermarkPlan: Equatable, Hashable, Sendable {
     var mode: ExportWatermarkApplyMode = .off
     var recipeID: WatermarkRecipe.ID?
+    var recipeStatus: ExportWatermarkRecipeStatus? = nil
     var batchPlacements: [WatermarkPlacement] = []
     var overrides: [UUID: ExportWatermarkOverride] = [:]
+    var customRecipeIDs: [UUID: WatermarkRecipe.ID] = [:]
+    var customRecipeStatuses: [WatermarkRecipe.ID: ExportWatermarkRecipeStatus] = [:]
+    var availableMarkIDs: Set<UUID>? = nil
 
-    func snapshot() -> ExportWatermarkPlan {
+    func snapshot(availableMarks: Set<UUID>? = nil) -> ExportWatermarkPlan {
         var value = self
         value.batchPlacements = WatermarkRecipe.finished(batchPlacements)
         value.overrides = overrides.mapValues { entry in
@@ -160,16 +227,38 @@ struct ExportWatermarkPlan: Equatable, Hashable, Sendable {
             case .custom(let placements): return .custom(WatermarkRecipe.finished(placements))
             }
         }
+        value.customRecipeIDs = value.customRecipeIDs.filter { frameID, _ in
+            if case .custom = value.overrides[frameID] { return true }
+            return false
+        }
+        if let availableMarks { value.availableMarkIDs = availableMarks }
         return value
     }
 
     func exportPlacements(for frameID: UUID) -> [WatermarkPlacement] {
         guard mode != .off else { return [] }
+        let placements: [WatermarkPlacement]
         switch overrides[frameID] ?? .followRecipe {
-        case .followRecipe: return WatermarkRecipe.finished(batchPlacements)
-        case .custom(let placements): return WatermarkRecipe.finished(placements)
-        case .disabled: return []
+        case .followRecipe:
+            guard recipeStatus != .deleted, recipeStatus != .unreadable else { return [] }
+            placements = batchPlacements
+        case .custom(let custom): placements = custom
+        case .disabled: placements = []
         }
+        return WatermarkRecipe.finished(placements).filter { $0.on && $0.opacity > 0 }
+    }
+
+    func recipeID(for frameID: UUID) -> WatermarkRecipe.ID? {
+        if case .custom = overrides[frameID] { return customRecipeIDs[frameID] }
+        return recipeID
+    }
+
+    func recipeStatus(for frameID: UUID) -> ExportWatermarkRecipeStatus? {
+        if case .custom = overrides[frameID] {
+            guard let id = customRecipeIDs[frameID] else { return nil }
+            return customRecipeStatuses[id] ?? .available
+        }
+        return recipeStatus
     }
 }
 
@@ -183,9 +272,12 @@ enum ExportWatermarkSourcePolicy: Equatable, Sendable {
 struct ResolvedExportWatermarks: Equatable, Sendable {
     var sourcePolicy: ExportWatermarkSourcePolicy
     var finishedMarks: [WatermarkPlacement]
+    var exportFinishedMarks: [WatermarkPlacement] = []
     var allowsFullRenderCache: Bool
     var missingMarks: [UUID]
     var truncatedCount: Int
+    var truncatedPlacements: [WatermarkPlacement] = []
+    var diagnostics: [ExportWatermarkDiagnostic] = []
 }
 
 enum ExportWatermarkResolver {
@@ -202,11 +294,29 @@ enum ExportWatermarkResolver {
 
         let export = plan.exportPlacements(for: frameID)
         let available: ([WatermarkPlacement], [UUID])
+        let original: ([WatermarkPlacement], [UUID])
         if let availableMarks {
-            let missing = export.filter { !availableMarks.contains($0.mark) }.map(\.mark)
+            let originalMissing = (originalFinished + originalBase).filter { !availableMarks.contains($0.mark) }.map(\.mark)
+            let originalUniqueMissing = Self.unique(originalMissing)
+            original = (originalFinished.filter { availableMarks.contains($0.mark) }, originalUniqueMissing)
+            let missing = Self.unique(export.filter { !availableMarks.contains($0.mark) }.map(\.mark))
             available = (export.filter { availableMarks.contains($0.mark) }, missing)
         } else {
+            original = (originalFinished, [])
             available = (export, [])
+        }
+
+        let recipeDiagnostics: [ExportWatermarkDiagnostic]
+        switch plan.recipeStatus(for: frameID) {
+        case .deleted?: recipeDiagnostics = [.deletedRecipe]
+        case .unreadable?: recipeDiagnostics = [.unreadableRecipe]
+        case .available?, nil: recipeDiagnostics = []
+        }
+        let noAvailable: [ExportWatermarkDiagnostic]
+        if !export.isEmpty, available.0.isEmpty, !available.1.isEmpty {
+            noAvailable = [.noAvailableMaterials]
+        } else {
+            noAvailable = []
         }
 
         switch plan.mode {
@@ -214,15 +324,35 @@ enum ExportWatermarkResolver {
             return .init(sourcePolicy: .original, finishedMarks: originalFinished,
                          allowsFullRenderCache: true, missingMarks: [], truncatedCount: 0)
         case .append:
-            let joined = originalFinished + available.0
+            let joined = original.0 + available.0
             let result = Array(joined.prefix(WatermarkGeometry.maxPerFrame))
-            return .init(sourcePolicy: .original, finishedMarks: result, allowsFullRenderCache: true,
-                         missingMarks: available.1, truncatedCount: max(0, joined.count - result.count))
+            let truncatedPlacements = Array(joined.dropFirst(result.count))
+            let missing = Self.unique(original.1 + available.1)
+            let truncated = max(0, joined.count - result.count)
+            let originalCount = min(original.0.count, result.count)
+            let limitedDiagnostics = truncated > 0 ? [ExportWatermarkDiagnostic.layerLimit(truncated)] : []
+            let diagnostics = recipeDiagnostics + noAvailable + missing.map { .missingMaterial($0) } + limitedDiagnostics
+            return .init(sourcePolicy: .original, finishedMarks: result,
+                         exportFinishedMarks: Array(result.dropFirst(originalCount)), allowsFullRenderCache: true,
+                         missingMarks: missing, truncatedCount: truncated,
+                         truncatedPlacements: truncatedPlacements,
+                         diagnostics: diagnostics)
         case .replace:
-            // Replace always suppresses all original marks. Base pixels may already exist in a full-render cache.
             let result = Array(available.0.prefix(WatermarkGeometry.maxPerFrame))
-            return .init(sourcePolicy: .suppress, finishedMarks: result, allowsFullRenderCache: originalBase.isEmpty,
-                         missingMarks: available.1, truncatedCount: max(0, available.0.count - result.count))
+            let truncatedPlacements = Array(available.0.dropFirst(result.count))
+            let truncated = max(0, available.0.count - result.count)
+            let limitedDiagnostics = truncated > 0 ? [ExportWatermarkDiagnostic.layerLimit(truncated)] : []
+            let diagnostics = recipeDiagnostics + noAvailable + available.1.map { .missingMaterial($0) } + limitedDiagnostics
+            return .init(sourcePolicy: .suppress, finishedMarks: result,
+                         exportFinishedMarks: result, allowsFullRenderCache: originalBase.isEmpty,
+                         missingMarks: available.1, truncatedCount: truncated,
+                         truncatedPlacements: truncatedPlacements,
+                         diagnostics: diagnostics)
         }
+    }
+
+    private static func unique(_ ids: [UUID]) -> [UUID] {
+        var seen = Set<UUID>()
+        return ids.filter { seen.insert($0).inserted }
     }
 }

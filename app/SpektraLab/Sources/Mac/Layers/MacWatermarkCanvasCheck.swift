@@ -78,11 +78,49 @@ enum MacWatermarkCanvasCheck {
         await store.start()
         do { _ = try await store.open(card) } catch { check(false, "the folder links: \(error.localizedDescription)") }
         await store.loadAll()
-        guard let row = store.images.first(where: { $0.fileName == picture.lastPathComponent }),
-              let id = (try? await store.frames(for: [row.id], focus: nil).frames)?[row.id] else {
-            return ["failures": failures + ["the picture is a frame"]]
+        guard let row = store.images.first(where: { $0.fileName == picture.lastPathComponent }) else {
+            return ["failures": failures + ["the linked folder contains the picture: \(store.images.map(\.fileName))"]]
         }
+        let frameID: UUID
+        do {
+            let made = try await store.frames(for: [row.id], focus: nil)
+            guard let id = made.frames[row.id] else {
+                return ["failures": failures + ["the picture is a frame: no frame for \(row.id), made \(made.frames.keys.map { String(describing: $0) })"]]
+            }
+            frameID = id
+        } catch {
+            return ["failures": failures + ["the picture is a frame: \(error.localizedDescription)"]]
+        }
+        let id = frameID
         guard let s = await MacMasksCheck.develop(model, id) else { return ["failures": failures + ["the frame opens in Develop"]] }
+
+        let historyBase = WatermarkPlacement(mark: mark.id, stage: .base, anchor: .tl, dx: 0.18, dy: 0.2, size: 0.12)
+        let oldFull = WatermarkPlacement(mark: mark.id, stage: .full, anchor: .br, dx: 0.2, dy: 0.2, size: 0.12)
+        let configured = WatermarkPlacement(mark: mark.id, stage: .full, anchor: .tl, dx: 0.3, dy: 0.24,
+                                            size: 0.16, rotation: 0.2, opacity: 0.7, fill: "#D0342C")
+        if let recipe = WatermarkRecipe(name: "History recipe", placements: [configured]) {
+            s.change { $0.watermarks = [historyBase, oldFull] }
+            let beforeRecipe = s.edit.watermarks
+            let originalScope = OriginalWatermarkInspectorScope(session: s)
+            let result = originalScope.applyRecipe(recipe)
+            var appliedOK = false
+            if case .applied(let applied) = result {
+                appliedOK = applied.count == 1 && s.edit.watermarks.count == 2
+                    && s.edit.watermarks[0] == historyBase && s.edit.watermarks[1] == applied[0]
+                    && applied[0].mark == configured.mark && applied[0].dx == configured.dx
+                    && applied[0].opacity == configured.opacity && applied[0].fill == configured.fill
+            }
+            check(appliedOK, "a recipe applied through the original-picture scope writes its finished layers and keeps the base layer")
+            let afterRecipe = s.edit.watermarks
+            let undoOK = s.undo()
+            check(undoOK && s.edit.watermarks == beforeRecipe, "one Undo restores the original watermarks before recipe application")
+            let redoOK = s.redo()
+            check(redoOK && s.edit.watermarks == afterRecipe, "one Redo reapplies the original-picture recipe")
+            _ = s.undo()
+        } else {
+            check(false, "the recipe history fixture is complete")
+        }
+        s.change { $0.watermarks = [] }
         let (platePts, _) = MacWatermarkCheck.platePoints()
 
         // 1. A 底片 mark, developed, its row picked, at rest.

@@ -6,6 +6,30 @@
 import Foundation
 import Observation
 
+enum WatermarkRecipeAvailability: Equatable, Sendable {
+    case available(WatermarkRecipe)
+    case deleted
+    case unreadable
+}
+
+enum WatermarkRecipeError: Equatable, Sendable {
+    case emptyName, duplicateName, incompletePlacements, missingMaterials, notFound
+    case notWritable, writeFailed, unreadable, newerVersion
+
+    var message: String {
+        switch self {
+        case .emptyName: return L("Enter a watermark recipe name")
+        case .duplicateName: return L("A watermark recipe with this name already exists")
+        case .incompletePlacements: return L("Choose a PNG watermark before saving a recipe")
+        case .missingMaterials: return L("Some watermark PNGs are missing")
+        case .notFound: return L("This watermark recipe no longer exists")
+        case .notWritable, .writeFailed: return L("Watermark recipes could not be saved")
+        case .unreadable: return L("Watermark recipes could not be read")
+        case .newerVersion: return L("Watermark recipes were saved by a newer SpektraLab")
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class WatermarkRecipeStore {
@@ -14,12 +38,16 @@ final class WatermarkRecipeStore {
 
     private(set) var recipes: [WatermarkRecipe] = []
     private(set) var heldCount = 0
-    private(set) var problem: String?
+    private(set) var unreadableRecipeIDs: Set<UUID> = []
+    private(set) var error: WatermarkRecipeError?
+
+    var problem: String? { error?.message }
 
     @ObservationIgnored private let url: URL?
     @ObservationIgnored private var raw: [String: Any] = [:]
     @ObservationIgnored private var entries: [Entry] = []
     @ObservationIgnored private var writable = true
+    @ObservationIgnored private var libraryError: WatermarkRecipeError?
 
     private enum Entry {
         case recipe(UUID, [String: Any])
@@ -33,29 +61,54 @@ final class WatermarkRecipeStore {
 
     func recipe(_ id: WatermarkRecipe.ID) -> WatermarkRecipe? { recipes.first { $0.id == id } }
 
+    func availability(of id: WatermarkRecipe.ID) -> WatermarkRecipeAvailability {
+        if let recipe = recipe(id) { return .available(recipe) }
+        if unreadableRecipeIDs.contains(id) || libraryError == .unreadable || libraryError == .newerVersion {
+            return .unreadable
+        }
+        return .deleted
+    }
+
     /// Adds a complete recipe only. Geometry templates cannot reach this method until a PNG has been selected.
     /// An existing name is refused rather than silently becoming a numbered second recipe.
     @discardableResult
-    func add(name: String, placements: [WatermarkPlacement]) -> WatermarkRecipe? {
+    func add(name: String, placements: [WatermarkPlacement], availableMarks: Set<UUID>? = nil) -> WatermarkRecipe? {
+        prepareForMutation()
         guard let clean = WatermarkRecipe.cleanName(name) else {
-            problem = L("Enter a watermark recipe name")
+            setActionProblem(.emptyName)
             return nil
         }
         guard !taken(clean) else {
-            problem = L("A watermark recipe with this name already exists")
+            setActionProblem(.duplicateName)
             return nil
         }
         guard let recipe = WatermarkRecipe(name: clean, placements: placements) else {
-            problem = L("Choose a PNG watermark before saving a recipe")
+            setActionProblem(.incompletePlacements)
+            return nil
+        }
+        if let availableMarks, !placements.allSatisfy({ availableMarks.contains($0.mark) }) {
+            setActionProblem(.missingMaterials)
             return nil
         }
         return commit(recipes + [recipe]) ? recipe : nil
     }
 
     @discardableResult
-    func update(_ id: WatermarkRecipe.ID, placements: [WatermarkPlacement]) -> Bool {
-        guard let i = recipes.firstIndex(where: { $0.id == id }),
-              let replacement = WatermarkRecipe(id: id, name: recipes[i].name, placements: placements) else { return false }
+    func update(_ id: WatermarkRecipe.ID, placements: [WatermarkPlacement], availableMarks: Set<UUID>? = nil) -> Bool {
+        prepareForMutation()
+        guard let i = recipes.firstIndex(where: { $0.id == id }) else {
+            setActionProblem(.notFound)
+            return false
+        }
+        guard WatermarkRecipe.isComplete(placements),
+              let replacement = WatermarkRecipe(id: id, name: recipes[i].name, placements: placements) else {
+            setActionProblem(.incompletePlacements)
+            return false
+        }
+        if let availableMarks, !placements.allSatisfy({ availableMarks.contains($0.mark) }) {
+            setActionProblem(.missingMaterials)
+            return false
+        }
         var next = recipes
         next[i] = replacement
         return commit(next)
@@ -63,28 +116,58 @@ final class WatermarkRecipeStore {
 
     @discardableResult
     func rename(_ id: WatermarkRecipe.ID, to name: String) -> Bool {
-        guard let i = recipes.firstIndex(where: { $0.id == id }) else { return false }
+        prepareForMutation()
+        guard let i = recipes.firstIndex(where: { $0.id == id }) else {
+            setActionProblem(.notFound)
+            return false
+        }
         guard let clean = WatermarkRecipe.cleanName(name) else {
-            problem = L("Enter a watermark recipe name")
+            setActionProblem(.emptyName)
             return false
         }
         guard !taken(clean, excluding: id) else {
-            problem = L("A watermark recipe with this name already exists")
+            setActionProblem(.duplicateName)
             return false
         }
         var next = recipes
-        guard let replacement = WatermarkRecipe(id: id, name: clean, placements: next[i].placements) else { return false }
+        guard let replacement = WatermarkRecipe(id: id, name: clean, placements: next[i].placements) else {
+            setActionProblem(.incompletePlacements)
+            return false
+        }
         next[i] = replacement
         return commit(next)
     }
 
     @discardableResult
     func remove(_ id: WatermarkRecipe.ID) -> Bool {
-        guard recipes.contains(where: { $0.id == id }) else { return false }
+        prepareForMutation()
+        guard recipes.contains(where: { $0.id == id }) else {
+            setActionProblem(.notFound)
+            return false
+        }
         return commit(recipes.filter { $0.id != id })
     }
 
-    func clearProblem() { problem = nil }
+    func clearProblem() {
+        if writable { clearActionProblem() } else if error == nil { setActionProblem(.notWritable) }
+    }
+
+    private func prepareForMutation() {
+        if writable { clearActionProblem() } else if error == nil { setActionProblem(.notWritable) }
+    }
+
+    private func clearActionProblem() {
+        error = libraryError
+    }
+
+    private func setActionProblem(_ problem: WatermarkRecipeError) {
+        error = libraryError ?? problem
+    }
+
+    private func setLibraryProblem(_ problem: WatermarkRecipeError) {
+        libraryError = problem
+        error = problem
+    }
 
     private func taken(_ name: String, excluding id: UUID? = nil) -> Bool {
         recipes.contains { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
@@ -101,7 +184,7 @@ final class WatermarkRecipeStore {
               let list = top["recipes"] as? [Any] else {
             if (top["version"] as? Int ?? 0) > Self.version {
                 writable = false
-                problem = L("Watermark recipes were saved by a newer SpektraLab")
+                setLibraryProblem(.newerVersion)
             } else {
                 unreadable(url)
             }
@@ -111,15 +194,20 @@ final class WatermarkRecipeStore {
         raw["recipes"] = nil
         var seen = Set<UUID>()
         for item in list {
-            guard let object = item as? [String: Any],
-                  let bytes = try? JSONSerialization.data(withJSONObject: object),
-                  let recipe = try? JSONDecoder().decode(WatermarkRecipe.self, from: bytes),
-                  seen.insert(recipe.id).inserted else {
+            if let object = item as? [String: Any],
+               let bytes = try? JSONSerialization.data(withJSONObject: object),
+               let recipe = try? JSONDecoder().decode(WatermarkRecipe.self, from: bytes),
+               seen.insert(recipe.id).inserted {
+                recipes.append(recipe)
+                entries.append(.recipe(recipe.id, object))
+            } else {
+                if let object = item as? [String: Any],
+                   let word = object["id"] as? String,
+                   let id = UUID(uuidString: word) {
+                    unreadableRecipeIDs.insert(id)
+                }
                 entries.append(.held(item)); heldCount += 1
-                continue
             }
-            recipes.append(recipe)
-            entries.append(.recipe(recipe.id, object))
         }
     }
 
@@ -127,13 +215,23 @@ final class WatermarkRecipeStore {
         if KeptFileAside.setAside(url, error: CocoaError(.fileReadCorruptFile)) == nil {
             writable = false
         }
-        problem = L("Watermark recipes could not be read")
+        setLibraryProblem(.unreadable)
     }
 
     private func commit(_ next: [WatermarkRecipe]) -> Bool {
-        guard writable else { return false }
-        guard next.allSatisfy({ WatermarkRecipe.isComplete($0.placements) }) else { return false }
-        guard let url else { recipes = next; return true }
+        guard writable else {
+            if error == nil { setActionProblem(.notWritable) }
+            return false
+        }
+        guard next.allSatisfy({ WatermarkRecipe.isComplete($0.placements) }) else {
+            setActionProblem(.incompletePlacements)
+            return false
+        }
+        guard let url else {
+            recipes = next
+            clearActionProblem()
+            return true
+        }
         do {
             func object(_ recipe: WatermarkRecipe) throws -> [String: Any] {
                 try JSONSerialization.jsonObject(with: JSONEncoder().encode(recipe)) as? [String: Any] ?? [:]
@@ -163,10 +261,15 @@ final class WatermarkRecipeStore {
             recipes = next
             entries = written
             heldCount = written.filter { if case .held = $0 { true } else { false } }.count
-            problem = nil
+            unreadableRecipeIDs = Set(written.compactMap { entry in
+                guard case .held(let value) = entry, let object = value as? [String: Any],
+                      let word = object["id"] as? String else { return nil }
+                return UUID(uuidString: word)
+            })
+            clearActionProblem()
             return true
         } catch {
-            problem = L("Watermark recipes could not be saved")
+            setActionProblem(.writeFailed)
             return false
         }
     }

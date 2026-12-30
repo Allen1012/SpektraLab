@@ -43,6 +43,10 @@ enum WatermarkComposite {
         set { lock.lock(); shared = newValue; lock.unlock() }
     }
 
+    /// A frozen export owns its pixels. Every ordinary render, and an export without a frozen snapshot, reads the live
+    /// library; passing the request's nil value must not suppress watermarks.
+    static func pixelSource(_ frozen: WatermarkPixels?) -> WatermarkPixels? { frozen ?? library }
+
     // MARK: - what is drawn
 
     /// A photograph's 成片 marks, as a renderer takes them: captured where the edit is read (the main actor), drawn
