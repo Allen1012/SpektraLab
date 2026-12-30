@@ -598,6 +598,31 @@ func exportRecipeChecks(_ c: inout Checker) {
     c.expect(original.watermarks.map(\.mark) == [second, first], "resolving an export plan never writes source-picture watermarks")
 }
 
+@MainActor
+func recipeStoreChecks(_ c: inout Checker) {
+    let mark = UUID()
+    let first = WatermarkPlacement(mark: mark, dx: 0.1, dy: 0.1, size: 0.2)
+    let store = WatermarkRecipeStore(url: nil)
+    let saved = store.add(name: "Client proof", placements: [first])
+    c.expect(saved?.name == "Client proof" && store.recipes.count == 1, "a custom watermark recipe name is saved exactly")
+    c.expect(store.add(name: "client proof", placements: [first]) == nil && store.problem != nil,
+             "a duplicate watermark recipe name is refused instead of silently numbered")
+    store.clearProblem()
+    c.expect(store.add(name: "   ", placements: [first]) == nil && store.problem != nil,
+             "a blank watermark recipe name is refused")
+    guard let saved else { return }
+    let before = saved.placements
+    store.clearProblem()
+    c.expect(store.rename(saved.id, to: "Client proof renamed"), "a saved watermark recipe can be renamed")
+    let renamed = store.recipe(saved.id)
+    c.expect(renamed?.name == "Client proof renamed" && renamed?.placements == before,
+             "renaming keeps placements and PNG references unchanged")
+    store.clearProblem()
+    c.expect(!store.rename(saved.id, to: "") && store.problem != nil, "renaming to a blank name is refused")
+    c.expect(!store.rename(saved.id, to: "Client proof renamed") || store.recipe(saved.id)?.placements == before,
+             "renaming to the current name does not change recipe content")
+}
+
 @main
 enum Main {
     @MainActor static func main() {
@@ -610,6 +635,7 @@ enum Main {
             geometryChecks(&c, r)
             ruleChecks(&c, r)
             exportRecipeChecks(&c)
+            recipeStoreChecks(&c)
             gestureChecks(&c, r)
             historyChecks(&c)
             return c

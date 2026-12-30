@@ -20,9 +20,10 @@ final class ExportCanvasPreviewState {
                 exporter: ExportService) {
         task?.cancel()
         exporter.cancelPreview()
-        image = nil
+        // Keep the last valid final canvas while a replacement is rendered. Gestures lay their live watermark
+        // overlay on this image, so position and size changes never flash an empty or black preview.
         problem = nil
-        loading = frameID != nil
+        loading = frameID != nil && image == nil
         let next = UUID()
         ticket = next
         guard let frameID else { loading = false; return }
@@ -34,7 +35,12 @@ final class ExportCanvasPreviewState {
                     try await Task.sleep(for: .milliseconds(25))
                     if Task.isCancelled { return }
                 }
-                let result = try await exporter.withPreview(frameID, recipe: recipe, sheet: layout, watermarkPlan: watermarkPlan) { item in
+                // The retained bitmap is the real final canvas with export-only marks removed. Original marks still
+                // follow append/replace through the same resolver; the live draft overlay below is never double-drawn.
+                var backgroundPlan = watermarkPlan
+                backgroundPlan?.batchPlacements = []
+                backgroundPlan?.overrides = [:]
+                let result = try await exporter.withPreview(frameID, recipe: recipe, sheet: layout, watermarkPlan: backgroundPlan) { item in
                     guard let url = item.file else { throw PreviewFailure.notWritten }
                     return try await Task.detached(priority: .userInitiated) { try ExportCanvasPreviewBitmap.read(url) }.value
                 }
@@ -80,7 +86,15 @@ struct ExportCanvasPreview: View {
     let frameID: LibraryFrame.ID?
     let recipe: ExportRecipe
     let layout: PrintLayout?
+    /// Changes only after a gesture ends or a non-gesture configuration changes.
+    let refreshID: UUID
     let watermarkPlan: ExportWatermarkPlan?
+    let overlayPlacements: [WatermarkPlacement]
+    @Binding var selectedPlacement: UUID?
+    @Binding var selectionVisible: Bool
+    let draftChanged: (UUID, WatermarkPlacement) -> Void
+    let interactionChanged: (Bool) -> Void
+    @Environment(AppServices.self) private var model
     @Environment(ExportService.self) private var exporter
     @State private var state = ExportCanvasPreviewState()
 
@@ -88,18 +102,28 @@ struct ExportCanvasPreview: View {
         var frameID: LibraryFrame.ID?
         var recipe: ExportRecipe
         var layout: PrintLayout?
-        var watermarkPlan: ExportWatermarkPlan?
+        var refreshID: UUID
     }
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
                 if let image = state.image {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .interpolation(.high)
-                        .scaledToFit()
-                        .frame(width: geo.size.width, height: geo.size.height)
+                    let aspect = CGFloat(image.width) / CGFloat(max(image.height, 1))
+                    let fitted = geo.size.width / max(geo.size.height, 1) > aspect
+                        ? CGSize(width: geo.size.height * aspect, height: geo.size.height)
+                        : CGSize(width: geo.size.width, height: geo.size.width / max(aspect, 0.01))
+                    ZStack {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .interpolation(.high)
+                            .frame(width: fitted.width, height: fitted.height)
+                        ExportWatermarkCanvasStage(placements: overlayPlacements, selected: $selectedPlacement,
+                                                    selectedVisible: $selectionVisible, store: model.watermarks, changed: draftChanged,
+                                                    interactionChanged: interactionChanged)
+                            .frame(width: fitted.width, height: fitted.height)
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
                 } else if state.loading {
                     ProgressView(L("Preparing export preview"))
                         .tint(Theme.secondaryText)
@@ -113,7 +137,7 @@ struct ExportCanvasPreview: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(Theme.background)
-        .task(id: Input(frameID: frameID, recipe: recipe, layout: layout, watermarkPlan: watermarkPlan)) {
+        .task(id: Input(frameID: frameID, recipe: recipe, layout: layout, refreshID: refreshID)) {
             state.render(frameID: frameID, recipe: recipe, layout: layout, watermarkPlan: watermarkPlan, exporter: exporter)
         }
         .onDisappear { state.cancel(exporter: exporter) }

@@ -108,7 +108,11 @@ private struct MacExportLoader: View {
     var body: some View {
         Group {
             if let pictures {
-                MacExportScreen(pictures: pictures, refusal: refusal, done: done)
+                if pictures.isEmpty {
+                    MacExportEmptyState(store: store, done: done)
+                } else {
+                    MacExportScreen(pictures: pictures, refusal: refusal, done: done)
+                }
             } else {
                 ZStack {
                     Theme.background
@@ -131,6 +135,36 @@ private struct MacExportLoader: View {
             MacExportCheck.pageShown(pictures?.count ?? 0)
             #endif
         }
+    }
+}
+
+/// The page itself, once its pictures are known.
+private struct MacExportEmptyState: View {
+    let store: (any MacLibraryData)?
+    let done: () -> Void
+
+    var body: some View {
+        VStack(spacing: MacMetric.pt(12)) {
+            Image(systemName: "photo.on.rectangle.angled").font(MacMetric.font(30)).foregroundStyle(Theme.dim)
+            Text(L("Import images before exporting")).font(MacMetric.font(15, .semibold)).foregroundStyle(Theme.text)
+            Text(L("Export needs at least one selected photo. Import images or a folder in the Library, then select photos and choose Export."))
+                .font(MacMetric.font(12)).foregroundStyle(Theme.dim).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: MacMetric.pt(330))
+            if let store {
+                Button(L("Import Images…")) {
+                    done()
+                    DispatchQueue.main.async { MacLibraryBrowser.shared.askImport(store) }
+                }
+                .buttonStyle(PressStyle(scale: 1))
+                .foregroundStyle(Theme.accent)
+                .accessibilityIdentifier("mac.export.empty.import")
+            }
+            Button(L("Back to Library"), action: done)
+                .buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(MacMetric.pt(24))
+        .background(Theme.background.ignoresSafeArea())
     }
 }
 
@@ -175,9 +209,21 @@ private struct MacExportScreen: View {
     @State private var guides = true
     /// First-phase export-only watermark draft. It is copied into the batch at start and never writes FrameEdit.
     @State private var watermarkMode: ExportWatermarkApplyMode = .off
+    @State private var selectedWatermarkMarkID: WatermarkMark.ID?
+    @State private var selectedWatermarkPlacementID: WatermarkPlacement.ID?
+    @State private var watermarkSelectionVisible = true
+    @State private var previewRefreshID = UUID()
+    @State private var watermarkInteraction = false
     @State private var watermarkRecipeID: WatermarkRecipe.ID?
     @State private var watermarkPlacements: [WatermarkPlacement] = []
     @State private var watermarkRecipeName = ""
+    @State private var watermarkAdding = false
+    @State private var watermarkRefusal: (name: String, refusal: WatermarkRefusal)?
+    @State private var watermarkNotice: String?
+    @State private var renamingRecipe = false
+    @State private var renameDraft = ""
+    @State private var renameError: String?
+    @FocusState private var renameFocused: Bool
 
     private var run: MacExportRun { .shared }
     private var frames: [LibraryFrame] { pictures.compactMap { $0.frameID.flatMap { library.frame($0) } } }
@@ -210,6 +256,30 @@ private struct MacExportScreen: View {
         }
         .sheet(isPresented: Binding(get: { !sharing.isEmpty }, set: { if !$0 { sharing = [] } })) {
             SystemShareSheet(items: sharing).ignoresSafeArea()
+        }
+        .alert(L("Can't Add"), isPresented: Binding(get: { watermarkRefusal != nil }, set: { if !$0 { watermarkRefusal = nil } })) {
+            Button(L("OK"), role: .cancel) {}
+        } message: {
+            Text(watermarkRefusal.map { "“\($0.name)”\n" + $0.refusal.message } ?? "")
+        }
+        .sheet(isPresented: $renamingRecipe) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(L("Rename Watermark Recipe")).font(Theme.Font.sheetTitle).foregroundStyle(Theme.text)
+                TextField(L("Watermark Recipe Name"), text: $renameDraft)
+                    .focused($renameFocused)
+                    .textFieldStyle(.roundedBorder)
+                if let renameError { Text(renameError).font(Theme.Font.ui(12)).foregroundStyle(Theme.danger) }
+                HStack {
+                    Spacer()
+                    Button(L("Cancel")) { renamingRecipe = false }
+                    Button(L("Save")) { commitRenameWatermarkRecipe() }
+                        .disabled(WatermarkRecipe.cleanName(renameDraft) == nil)
+                }
+            }
+            .padding(20)
+            .frame(width: 360)
+            .background(Theme.background)
+            .onAppear { renameFocused = true }
         }
         .onAppear {
             covers(true)
@@ -355,7 +425,7 @@ private struct MacExportScreen: View {
         }
     }
 
-    /// First-phase controls are intentionally batch-wide only. No control here writes a picture edit or creates a per-frame override.
+    /// First-phase controls are batch-wide only. They edit `watermarkPlan`, never `FrameEdit.watermarks`.
     private var watermarkControls: some View {
         VStack(alignment: .leading, spacing: 0) {
             SectionLabel(L("Watermark")).padding(.horizontal, 20).padding(.top, 24)
@@ -363,63 +433,207 @@ private struct MacExportScreen: View {
                             title: \.title, height: 32, track: Theme.card)
                 .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
                 .accessibilityIdentifier("export.watermark.mode")
-            GroupBox(radius: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    Menu {
-                        Button(L("No Recipe")) { watermarkRecipeID = nil; watermarkPlacements = []; watermarkRecipeName = "" }
-                        if !model.watermarkRecipes.recipes.isEmpty { Divider() }
-                        ForEach(model.watermarkRecipes.recipes) { recipe in
-                            Button(recipe.name) { chooseWatermarkRecipe(recipe) }
+            if watermarkMode == .off {
+                Note(L("Watermark is off. Choose Add to original or Replace original to configure a batch watermark."))
+                    .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
+            } else {
+                GroupBox(radius: 14) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Button {
+                            Task { @MainActor in await importWatermarkPNGs() }
+                        } label: {
+                            Label(L("Import PNG Watermark…"), systemImage: "square.and.arrow.down")
                         }
-                        if !model.watermarks.marks.isEmpty { Divider() }
-                        ForEach(WatermarkGeometryTemplate.allCases) { template in
-                            Menu(template.title) {
-                                ForEach(model.watermarks.marks) { mark in
-                                    Button(mark.name) { chooseTemplate(template, mark: mark) }
+                        .buttonStyle(PressStyle(scale: 1))
+                        .disabled(watermarkAdding)
+                        .accessibilityIdentifier("mac.export.watermark.import")
+                        if let problem = model.watermarkRecipes.problem {
+                            Note(problem, color: Theme.danger)
+                        } else if let watermarkNotice {
+                            Note(watermarkNotice)
+                        }
+                        if model.watermarks.marks.isEmpty {
+                            Note(L("Import and select a PNG watermark before setting position and size."))
+                        } else {
+                            Menu {
+                                if !model.watermarkRecipes.recipes.isEmpty {
+                                    Section(L("Saved Watermark Recipes")) {
+                                        ForEach(model.watermarkRecipes.recipes) { recipe in
+                                            Button(recipe.name) { chooseWatermarkRecipe(recipe) }
+                                        }
+                                    }
+                                }
+                                Section(L("PNG Watermarks")) {
+                                    ForEach(model.watermarks.marks) { mark in
+                                        Button(mark.name) { chooseWatermarkMark(mark) }
+                                    }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(selectedWatermarkMark?.name ?? L("Select PNG Watermark"))
+                                    Spacer(); Chevron()
                                 }
                             }
+                            .buttonStyle(PressStyle(scale: 1))
+                            .accessibilityIdentifier("mac.export.watermark.select")
                         }
-                    } label: {
-                        HStack {
-                            Text(watermarkRecipeID.flatMap { model.watermarkRecipes.recipe($0)?.name } ??
-                                 (watermarkPlacements.isEmpty ? L("Choose a Watermark Recipe") : L("Unsaved Watermark")))
-                            Spacer(); Chevron()
+                        let enabled = selectedWatermarkMark != nil
+                        Text(L("Quick Position")).font(Theme.Font.ui(12, .medium)).foregroundStyle(Theme.text)
+                        HStack(spacing: 6) {
+                            positionButton(.topLeft)
+                            positionButton(.topRight)
+                            positionButton(.bottomLeftWhite)
+                            positionButton(.bottomRight)
+                            positionButton(.centreProof)
                         }
-                    }
-                    .buttonStyle(PressStyle(scale: 1))
-                    if watermarkMode != .off && watermarkPlacements.isEmpty {
-                        Note(L("Choose a saved recipe or choose a PNG from a geometry template."))
-                    }
-                    if !watermarkPlacements.isEmpty {
-                        HStack(spacing: 8) {
+                        .disabled(!enabled)
+                        .opacity(enabled ? 1 : Theme.disabledOpacity)
+                        if enabled {
+                            Note(L("Drag the watermark on the preview. Drag its corners to resize, and the dot above it to rotate."))
+                        } else {
+                            Note(L("Import and select a PNG watermark before setting position and size."))
+                        }
+                        if !watermarkPlacements.isEmpty {
                             TextField(L("Watermark Recipe Name"), text: $watermarkRecipeName)
-                            Button(L("Save Recipe")) { saveWatermarkRecipe() }
-                                .disabled(WatermarkRecipe.cleanName(watermarkRecipeName) == nil)
+                                .font(Theme.Font.ui(12, .medium))
+                            HStack(spacing: 8) {
+                                if watermarkRecipeID == nil {
+                                    Button(L("Save Recipe")) { saveWatermarkRecipe() }
+                                } else {
+                                    Button(L("Update Recipe")) { updateWatermarkRecipe() }
+                                    Button(L("Rename Recipe")) { beginRenameWatermarkRecipe() }
+                                }
+                            }
+                            .buttonStyle(PressStyle(scale: 1))
+                            .disabled(WatermarkRecipe.cleanName(watermarkRecipeName) == nil)
                         }
-                        .font(Theme.Font.ui(12, .medium))
                     }
+                    .padding(14)
                 }
-                .padding(14)
+                .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
             }
-            .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
         }
+    }
+
+    private var selectedWatermarkMark: WatermarkMark? {
+        selectedWatermarkMarkID.flatMap { model.watermarks.mark($0) }
+    }
+
+    private func positionButton(_ template: WatermarkGeometryTemplate) -> some View {
+        Button(template.title) { applyPosition(template) }
+            .font(Theme.Font.ui(11, .medium))
+            .accessibilityIdentifier("mac.export.watermark.position.\(template.id)")
     }
 
     private func chooseWatermarkRecipe(_ recipe: WatermarkRecipe) {
         watermarkRecipeID = recipe.id
         watermarkPlacements = recipe.placements
+        selectedWatermarkMarkID = recipe.placements.first?.mark
+        selectedWatermarkPlacementID = recipe.placements.first?.id
         watermarkRecipeName = recipe.name
+        watermarkNotice = L("Saved watermark recipe selected. Adjust position or size, then update the recipe if wanted.")
+    }
+
+    private func chooseWatermarkMark(_ mark: WatermarkMark) {
+        selectedWatermarkMarkID = mark.id
+        if watermarkPlacements.first(where: { $0.mark == mark.id }) == nil { applyPosition(.bottomRight) }
+        watermarkNotice = L("PNG watermark selected. Choose position and size for this export batch.")
+    }
+
+    /// Reuses Settings › Watermarks' validated, deduplicated PNG store instead of keeping a second export-only library.
+    private func importWatermarkPNGs() async {
+        guard !watermarkAdding, let urls = await MacOpenPanel.choosePNGs(), !urls.isEmpty else { return }
+        watermarkAdding = true
+        defer { watermarkAdding = false }
+        var added: WatermarkMark?
+        var existing: WatermarkMark?
+        for url in urls {
+            switch await model.watermarks.add(fileAt: url) {
+            case .success(.new(let mark)): added = mark
+            case .success(.existing(let mark)): existing = mark
+            case .failure(let refusal):
+                if watermarkRefusal == nil { watermarkRefusal = (url.lastPathComponent, refusal) }
+            }
+        }
+        if let mark = added ?? existing {
+            selectedWatermarkMarkID = mark.id
+            watermarkRecipeID = nil
+            applyPosition(.bottomRight)
+            watermarkNotice = L("PNG watermark imported and placed at bottom right. You can now choose position, size and a recipe name.")
+        }
+    }
+
+    private func applyPosition(_ template: WatermarkGeometryTemplate) {
+        guard let mark = selectedWatermarkMark else { return }
+        var placement = template.placement(mark: mark.id, aspect: Double(mark.w) / Double(max(mark.h, 1)))
+        if let i = watermarkPlacements.firstIndex(where: { $0.mark == mark.id }) {
+            let previous = watermarkPlacements[i]
+            placement.size = previous.size
+            placement.opacity = previous.opacity
+            placement.rotation = previous.rotation
+            placement.fill = previous.fill
+            watermarkPlacements[i] = placement
+        } else {
+            watermarkPlacements = [placement]
+        }
+        selectedWatermarkPlacementID = placement.id
+        watermarkNotice = L("Watermark position changed for this export batch.")
     }
 
     private func chooseTemplate(_ template: WatermarkGeometryTemplate, mark: WatermarkMark) {
+        selectedWatermarkMarkID = mark.id
+        applyPosition(template)
         watermarkRecipeID = nil
-        watermarkPlacements = [template.placement(mark: mark.id, aspect: Double(mark.w) / Double(max(mark.h, 1)))]
         watermarkRecipeName = template.title
+        watermarkNotice = L("Template applied. Name and save this watermark recipe, then choose Add to original or Replace original to preview it.")
     }
 
     private func saveWatermarkRecipe() {
+        model.watermarkRecipes.clearProblem()
         guard let saved = model.watermarkRecipes.add(name: watermarkRecipeName, placements: watermarkPlacements) else { return }
         chooseWatermarkRecipe(saved)
+        watermarkNotice = L("Watermark recipe saved. Choose Add to original or Replace original to show it in the export preview.")
+    }
+
+    private func updateWatermarkRecipe() {
+        guard let id = watermarkRecipeID else { return }
+        model.watermarkRecipes.clearProblem()
+        guard model.watermarkRecipes.update(id, placements: watermarkPlacements) else { return }
+        watermarkNotice = L("Watermark recipe updated. The export preview now uses the batch draft.")
+    }
+
+    private func beginRenameWatermarkRecipe() {
+        guard let id = watermarkRecipeID, let recipe = model.watermarkRecipes.recipe(id) else { return }
+        renameDraft = recipe.name
+        renameError = nil
+        renamingRecipe = true
+    }
+
+    private func commitRenameWatermarkRecipe() {
+        guard let id = watermarkRecipeID else { return }
+        model.watermarkRecipes.clearProblem()
+        guard model.watermarkRecipes.rename(id, to: renameDraft), let renamed = model.watermarkRecipes.recipe(id) else {
+            renameError = model.watermarkRecipes.problem ?? L("Enter a watermark recipe name")
+            return
+        }
+        chooseWatermarkRecipe(renamed)
+        watermarkNotice = L("Watermark recipe renamed without changing its watermark settings.")
+        renamingRecipe = false
+    }
+
+    private func draftPlacementChanged(_ id: UUID, _ placement: WatermarkPlacement) {
+        guard let i = watermarkPlacements.firstIndex(where: { $0.id == id }) else { return }
+        watermarkPlacements[i] = placement
+        selectedWatermarkPlacementID = id
+        selectedWatermarkMarkID = placement.mark
+    }
+
+    private func draftInteractionChanged(_ active: Bool) {
+        let was = watermarkInteraction
+        watermarkInteraction = active
+        // The retained canvas stays visible throughout the gesture. Ask the real export chain for a fresh
+        // background only after the lift, never for every pointer sample.
+        if was && !active { previewRefreshID = UUID() }
     }
 
     private var watermarkPlan: ExportWatermarkPlan {
@@ -488,6 +702,10 @@ private struct MacExportScreen: View {
             if showsRun { progress }
             if let refusal {
                 Text(L(shown: refusal)).font(Theme.Font.ui(12, .medium)).foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let blocker = exportBlocker(recipe) {
+                Text(blocker).font(Theme.Font.ui(12, .medium)).foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
             }
             // An export waits for Develop with Defaults, as it waits for another export (DESIGN 2.5.0 §5).
@@ -656,6 +874,15 @@ private struct MacExportScreen: View {
     /// the page's own state has it.
     /// Whether Export can begin: pictures to make, and a size (File) or a sheet (Print Layout) that can be made. A sheet
     /// that cannot is said under the preview, and every value is kept.
+    /// The direct, actionable reason Export is unavailable. The controls never fail silently on an empty input.
+    private func exportBlocker(_ recipe: ExportRecipe) -> String? {
+        if pictures.isEmpty { return L("Import images in the Library, select at least one photo, then return to Export.") }
+        if frames.isEmpty { return L("No selected image can be exported. Return to the Library and select an available photo.") }
+        if mode == .printLayout, sheetPlan?.refusal != nil { return L("Complete the print layout before exporting.") }
+        if recipe.isRefused { return L("Choose a valid export size before exporting.") }
+        return nil
+    }
+
     private func canStart(_ recipe: ExportRecipe) -> Bool {
         guard !frames.isEmpty else { return false }
         if mode == .printLayout { return sheetPlan.map { $0.refusal == nil } ?? false }
@@ -770,7 +997,12 @@ private struct MacExportScreen: View {
         let exportRecipe = mode == .printLayout ? (recipe ?? opening).forSheet : (recipe ?? opening)
         ExportCanvasPreview(frameID: shown?.id, recipe: exportRecipe,
                             layout: mode == .printLayout ? currentLayout : nil,
-                            watermarkPlan: watermarkPlan)
+                            refreshID: previewRefreshID, watermarkPlan: watermarkPlan,
+                            overlayPlacements: watermarkPlan.exportPlacements(for: shown?.id ?? UUID()),
+                            selectedPlacement: $selectedWatermarkPlacementID,
+                            selectionVisible: $watermarkSelectionVisible,
+                            draftChanged: draftPlacementChanged,
+                            interactionChanged: draftInteractionChanged)
     }
 
     /// The switch, the count, the cells' size: the library's header, for the batch.

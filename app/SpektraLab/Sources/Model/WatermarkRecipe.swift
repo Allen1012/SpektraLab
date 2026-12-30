@@ -93,12 +93,14 @@ struct WatermarkRecipe: Codable, Equatable, Hashable, Sendable, Identifiable {
 
 /// A non-persisted geometry starter. It becomes a recipe only after a PNG is selected.
 enum WatermarkGeometryTemplate: String, CaseIterable, Hashable, Sendable, Identifiable {
-    case bottomRight, bottomLeftWhite, centreProof
+    case topLeft, topRight, bottomRight, bottomLeftWhite, centreProof
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .topLeft: L("Top Left")
+        case .topRight: L("Top Right")
         case .bottomRight: L("Bottom Right")
         case .bottomLeftWhite: L("Bottom Left White")
         case .centreProof: L("Center Proof")
@@ -114,6 +116,12 @@ enum WatermarkGeometryTemplate: String, CaseIterable, Hashable, Sendable, Identi
         let fill: String?
         let center: CGPoint
         switch self {
+        case .topLeft:
+            size = 0.22; opacity = 0.90; rotation = 0; fill = nil
+            center = CGPoint(x: 40 + size * 500, y: 40 + size / max(aspect, 0.01) * 500)
+        case .topRight:
+            size = 0.22; opacity = 0.90; rotation = 0; fill = nil
+            center = CGPoint(x: 1_000 - 40 - size * 500, y: 40 + size / max(aspect, 0.01) * 500)
         case .bottomRight:
             size = 0.22; opacity = 0.90; rotation = 0; fill = nil
             center = CGPoint(x: 1_000 - 40 - size * 500, y: 1_000 - 40 - size / max(aspect, 0.01) * 500)

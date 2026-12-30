@@ -107,170 +107,20 @@ struct WatermarkCanvasStage: View {
     }
 
     var body: some View {
-        let marks = session.shownMarks
-        let picked = session.watermarkSelected ? session.pickedMark : nil
-        ZStack(alignment: .topLeading) {
-            ForEach(marks.filter { $0.on && drawsLive($0) }) { p in markView(p) }
-            ForEach(WatermarkGeometry.lines(for: guides, canvas: canvas), id: \.from.x) { line in
-                Path { $0.move(to: line.from); $0.addLine(to: line.to) }
-                    .stroke(Theme.accent, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            }
-            if let picked { handles(picked) }
-        }
-        .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
-        .overlay { pointer(marks).padding(-Self.pointerMargin) }
-        .onDisappear { finish() }
-        .position(x: shown.midX, y: shown.midY)
-        .onAppear { session.watermarkCanvas = canvas; session.watermarkCanvases = canvases }
-        .onChange(of: canvas) { _, now in session.watermarkCanvas = now }
-        .onChange(of: canvases) { _, now in session.watermarkCanvases = now }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("watermark.stage")
+        WatermarkCanvasEditor(placements: session.shownMarks,
+                              selected: Binding(get: { session.watermarkPick }, set: { session.watermarkPick = $0 }),
+                              selectedVisible: Binding(get: { session.watermarkSelected }, set: { session.watermarkSelected = $0 }),
+                              canvas: canvas, canvases: canvases, holdsBase: session.edit.holdsBase, store: store,
+                              drawsLive: drawsLive,
+                              changed: { id, placement in session.moveWatermark(id) { $0 = placement } },
+                              began: { session.beganWatermark() }, ended: { session.endedWatermark() })
+            .position(x: shown.midX, y: shown.midY)
+            .onAppear { session.watermarkCanvas = canvas; session.watermarkCanvases = canvases }
+            .onChange(of: canvas) { _, now in session.watermarkCanvas = now }
+            .onChange(of: canvases) { _, now in session.watermarkCanvases = now }
+            .accessibilityIdentifier("watermark.stage")
     }
 
-    // MARK: drawing
-
-    @ViewBuilder private func markView(_ p: WatermarkPlacement) -> some View {
-        let f = local(p)
-        Group {
-            if let image = WatermarkOverlayPixels.shared.image(p.mark, width: Int((f.size.width * scale).rounded()), store: store, fill: p.fill) {
-                Image(uiImage: image).resizable().interpolation(.high)
-            } else {
-                Color.clear
-            }
-        }
-        .frame(width: max(f.size.width, 1), height: max(f.size.height, 1))
-        .rotationEffect(.radians(f.rotation))
-        .opacity(f.opacity)
-        .position(f.center)
-        .allowsHitTesting(false)
-        .accessibilityElement()
-        .accessibilityLabel(store.mark(p.mark)?.name ?? L("Watermark"))
-        .accessibilityValue("\(Int((p.size * 100).rounded())) %, \(Int(WatermarkGeometry.degrees(p.rotation).rounded()))°")
-        .accessibilityHint(L("Swipe up or down to resize it. Its actions move and rotate it."))
-        .accessibilityAdjustableAction { direction in
-            nudge(p.id) { WatermarkGeometry.scaled($0, by: direction == .increment ? 1.05 : 1 / 1.05, canvas: space(p).canvas, aspect: aspect(p.mark)) }
-        }
-        .accessibilityAction(named: L("Move Up")) { nudge(p.id) { move($0, 0, -0.01) } }
-        .accessibilityAction(named: L("Move Down")) { nudge(p.id) { move($0, 0, 0.01) } }
-        .accessibilityAction(named: L("Move Left")) { nudge(p.id) { move($0, -0.01, 0) } }
-        .accessibilityAction(named: L("Move Right")) { nudge(p.id) { move($0, 0.01, 0) } }
-        .accessibilityAction(named: L("Rotate Left")) { nudge(p.id) { WatermarkGeometry.rotated($0, by: -5 * .pi / 180) } }
-        .accessibilityAction(named: L("Rotate Right")) { nudge(p.id) { WatermarkGeometry.rotated($0, by: 5 * .pi / 180) } }
-    }
-
-    private func move(_ p: WatermarkPlacement, _ fx: Double, _ fy: Double) -> WatermarkPlacement {
-        let c = space(p).canvas, s = WatermarkGeometry.shortSide(c)
-        return WatermarkGeometry.moved(p, by: CGSize(width: fx * s, height: fy * s), canvas: c)
-    }
-
-    /// One step: `mutate` on the placement, kept on the canvas and measured from its nearest corner.
-    private func nudge(_ id: UUID, _ mutate: @escaping (WatermarkPlacement) -> WatermarkPlacement) {
-        guard let p = session.shownMarks.first(where: { $0.id == id }) else { return }
-        let next = WatermarkGeometry.settled(mutate(p), canvas: space(p).canvas, aspect: aspect(p.mark))
-        session.changeWatermark(id) { $0 = next }
-    }
-
-    @ViewBuilder private func handles(_ p: WatermarkPlacement) -> some View {
-        let f = local(p)
-        let c = f.corners
-        let knob = WatermarkGeometry.rotateHandle(of: f, distance: Self.rotateDistance)
-        let top = CGPoint(x: (c[0].x + c[1].x) / 2, y: (c[0].y + c[1].y) / 2)
-        Path { path in path.addLines(c); path.closeSubpath() }
-            .stroke(Theme.accent, lineWidth: 1)
-            .allowsHitTesting(false)
-        Path { $0.move(to: top); $0.addLine(to: knob) }.stroke(Theme.accent, lineWidth: 1).allowsHitTesting(false)
-        ForEach(0..<4, id: \.self) { i in
-            Circle().fill(Color.white).overlay(Circle().stroke(Theme.accent, lineWidth: 1.5))
-                .frame(width: Self.handle, height: Self.handle).position(c[i]).allowsHitTesting(false)
-        }
-        Circle().fill(Theme.accent).overlay(Circle().stroke(Color.white, lineWidth: 1.5))
-            .frame(width: Self.handle + 1, height: Self.handle + 1).position(knob).allowsHitTesting(false)
-            .accessibilityHidden(true)
-    }
-
-    // MARK: the pointer
-
-    /// What a press at `p` (this view's points) lands on: the picked mark's handles first, then the marks.
-    private func touch(at p: CGPoint, _ marks: [WatermarkPlacement]) -> WatermarkTouch? {
-        let selected = session.watermarkSelected ? session.watermarkPick : nil
-        return WatermarkStageHit.hit(p, in: marks, selected: selected, shown: canvas, canvases: canvases,
-                                     holdsBase: session.edit.holdsBase, aspect: aspect)
-    }
-
-    /// The pointer, in UIKit (`WatermarkPointer`): the press takes only where `touch` finds a mark or a handle, and no
-    /// ancestor's gesture can take it from the stage (the Develop page's own drag, pinch and hold are SwiftUI's, which
-    /// on the 26 SDK are no longer simultaneous with a descendant's — `CoexistingDrag`'s header).
-    private func pointer(_ marks: [WatermarkPlacement]) -> some View {
-        WatermarkPointer(inset: Self.pointerMargin,
-                         takes: { p in touch(at: p, marks) != nil },
-                         began: { p in
-                             guard drag == nil, let touch = touch(at: p, marks),
-                                   let start = marks.first(where: { $0.id == touch.placement }) else { return }
-                             session.pick(row: .watermark(touch.placement))
-                             session.watermarkSelected = true
-                             session.beganWatermark()
-                             drag = (touch, start, p)
-                         },
-                         moved: { startLocation, location in dragged(to: location, from: startLocation) },
-                         ended: { finish() })
-    }
-
-    private func dragged(to point: CGPoint, from startLocation: CGPoint) {
-        guard let drag else { return }
-        let value = (location: point, startLocation: startLocation,
-                     translation: CGSize(width: point.x - startLocation.x, height: point.y - startLocation.y))
-        do {
-                let a = aspect(drag.start.mark)
-                // The gesture in the placement's own canvas: this view's points taken back through its place here.
-                let sp = space(drag.start)
-                let canvas = sp.canvas, back = sp.toLocal.inverted()
-                let location = value.location.applying(back), at = drag.at.applying(back)
-                let by = CGSize(width: value.translation.width * back.a + value.translation.height * back.c,
-                                height: value.translation.width * back.b + value.translation.height * back.d)
-                let tolerance = Self.snapTolerance * Double(sqrt(abs(back.a * back.d - back.b * back.c)))
-                var next: WatermarkPlacement
-                var held: WatermarkGuides = []
-                switch drag.touch.part {
-                case .body:
-                    next = WatermarkGeometry.moved(drag.start, by: by, canvas: canvas)
-                    let s = WatermarkGeometry.snapped(next, canvas: canvas, aspect: a, tolerance: tolerance)
-                    next = WatermarkGeometry.kept(s.placement, canvas: canvas, aspect: a)
-                    held = s.guides.subtracting(.rightAngle)
-                case .handle(let corner):
-                    next = WatermarkGeometry.kept(WatermarkGeometry.resized(drag.start, handle: corner, to: location, canvas: canvas, aspect: a),
-                                                  canvas: canvas, aspect: a)
-                case .rotate:
-                    // About the centre, which stays: Shift to 15°, else a right angle held within 3°.
-                    let shift = MacModifiers.shift
-                    next = WatermarkGeometry.turned(drag.start, canvas: canvas, aspect: a, from: at, to: location, shift: shift)
-                    if !shift {
-                        let s = WatermarkGeometry.snapped(next, canvas: canvas, aspect: a, tolerance: 0)
-                        next.rotation = s.placement.rotation
-                    }
-                }
-                // A guide is drawn on this view: only a 成片 mark's canvas is it.
-                if sp.isBase { held = [] }
-                if held != guides { guides = held }
-                let settled = next
-                session.moveWatermark(drag.start.id) { $0 = settled }
-        }
-    }
-
-    /// The gesture's end — its lift, or its cancellation (`WatermarkPointer` ends on either): the mark kept on its canvas and measured from its
-    /// nearest corner, one step.
-    private func finish() {
-        guards()
-        guard let drag else { return }
-        self.drag = nil
-        if let p = session.shownMarks.first(where: { $0.id == drag.start.id }) {
-            let end = WatermarkGeometry.settled(p, canvas: space(p).canvas, aspect: aspect(p.mark))
-            session.moveWatermark(p.id) { $0 = end }
-        }
-        session.endedWatermark()
-    }
-
-    private func guards() { if !guides.isEmpty { guides = [] } }
 }
 
 /// What a point of the canvas's view lands on among the picked photograph's marks (the stage's own hit-test, for the

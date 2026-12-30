@@ -248,11 +248,14 @@ struct MacLibraryGrid: View {
                 } else if store.sources.isEmpty {
                     // No catalog yet (2026-10-24: the SpektraLab Library is the person's catalogs).
                     Text(L("No catalog yet")).font(MacMetric.font(13, .semibold)).foregroundStyle(Theme.text)
-                    Text(L("Make a SpektraLab catalog, or open a catalog or a folder from the + menu below the sidebar."))
+                    Text(L("Create a SpektraLab catalog, then import images or open a catalog or folder."))
                         .font(MacMetric.font(12)).foregroundStyle(Theme.dim)
                         .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    Button(L("New Catalog…")) { Task { notMade = await MacCatalogActions.newCatalog(store) } }
-                        .font(MacMetric.font(12, .medium)).foregroundStyle(Theme.accent).buttonStyle(.plain)
+                    HStack(spacing: MacMetric.pt(12)) {
+                        Button(L("New Catalog…")) { Task { notMade = await MacCatalogActions.newCatalog(store) } }
+                        Button(L("Import Images…")) { browser.askImport(store) }
+                    }
+                    .font(MacMetric.font(12, .medium)).foregroundStyle(Theme.accent).buttonStyle(.plain)
                     if let notMade {
                         Text(L(shown: notMade)).font(MacMetric.font(12)).foregroundStyle(Theme.danger)
                             .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -262,7 +265,14 @@ struct MacLibraryGrid: View {
                     Button(L("Clear Filters")) { browser.search = ""; change { $0 = $0.cleared } }
                         .font(MacMetric.font(12, .medium)).foregroundStyle(Theme.accent).buttonStyle(.plain)
                 } else {
-                    Text(L("No images in this collection.")).font(MacMetric.font(13)).foregroundStyle(Theme.dim)
+                    Image(systemName: "photo.on.rectangle.angled").font(MacMetric.font(24)).foregroundStyle(Theme.dim)
+                    Text(L("No images in this collection.")).font(MacMetric.font(13, .semibold)).foregroundStyle(Theme.text)
+                    Text(L("Import photos or a folder to select images for Develop and Export."))
+                        .font(MacMetric.font(12)).foregroundStyle(Theme.dim)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    Button(L("Import Images…")) { browser.askImport(store) }
+                        .font(MacMetric.font(12, .medium)).foregroundStyle(Theme.accent).buttonStyle(.plain)
+                        .accessibilityIdentifier("mac.library.empty.import")
                 }
             }
             .padding(MacMetric.pt(24))

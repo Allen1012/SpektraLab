@@ -22397,28 +22397,7 @@
         }
       }
     },
-    "Make a SpektraLab catalog, or open a catalog or a folder from the + menu below the sidebar." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SpektraLabカタログを作成するか、サイドバー下の＋メニューからカタログまたはフォルダを開いてください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新建一个 SpektraLab 目录，或从边栏下方的 + 菜单打开目录或文件夹。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "新增一個 SpektraLab 目錄，或從側邊欄下方的 + 選單打開目錄或檔案夾。"
-          }
-        }
-      }
-    },
+
     "Make a picture of the table to share" : {
       "localizations" : {
         "ja" : {
@@ -34717,28 +34696,7 @@
         }
       }
     },
-    "Swipe up or down to resize it. Its actions move and rotate it." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上下にスワイプで拡大・縮小。アクションで移動・回転できます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上下轻扫可缩放；它的操作可移动和旋转它。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "上下滑動可縮放；它的動作可移動和旋轉它。"
-          }
-        }
-      }
-    },
+
     "Swirl {a lens}" : {
       "localizations" : {
         "ja" : {
@@ -44859,72 +44817,9 @@
         }
       }
     },
-    "Choose a Watermark Recipe": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "透かしレシピを選択"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择水印配方"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "選擇浮水印配方"
-          }
-        }
-      }
-    },
-    "Choose a saved recipe or choose a PNG from a geometry template.": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存済みレシピを選ぶか、配置テンプレートから PNG を選択してください。"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "选择已保存的配方，或从几何模板中选择 PNG。"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已儲存的配方を選択するか、幾何テンプレートから PNG を選択してください。"
-          }
-        }
-      }
-    },
-    "No Recipe": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "レシピなし"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "无配方"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "無配方"
-          }
-        }
-      }
-    },
+
+
+
     "Replace original": {
       "localizations": {
         "ja": {
@@ -44969,28 +44864,7 @@
         }
       }
     },
-    "Unsaved Watermark": {
-      "localizations": {
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未保存の透かし"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未保存的水印"
-          }
-        },
-        "zh-Hant": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "未儲存的浮水印"
-          }
-        }
-      }
-    },
+
     "Watermark Recipe Name": {
       "localizations": {
         "ja": {
@@ -45141,6 +45015,735 @@
           "stringUnit": {
             "state": "translated",
             "value": "無法產生匯出預覽"
+          }
+        }
+      }
+    },
+    "Back to Library": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライブラリに戻る"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回图库"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "返回圖庫"
+          }
+        }
+      }
+    },
+    "Choose a valid export size before exporting.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出す前に有効な書き出しサイズを選択してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先选择有效的导出尺寸。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先選擇有效的匯出尺寸。"
+          }
+        }
+      }
+    },
+    "Complete the print layout before exporting.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出す前にプリントレイアウトを完成させてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先完成打印排版设置再导出。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先完成列印排版設定再匯出。"
+          }
+        }
+      }
+    },
+    "Create a SpektraLab catalog, then import images or open a catalog or folder.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最初に SpektraLab カタログを作成し、画像を読み込むか既存のカタログまたはフォルダを開いてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先创建 SpektraLab 图库，再导入图像或打开已有图库、文件夹。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請先建立 SpektraLab 圖庫，再匯入影像或開啟既有圖庫、資料夾。"
+          }
+        }
+      }
+    },
+    "Export needs at least one selected photo. Import images or a folder in the Library, then select photos and choose Export.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出すには少なくとも 1 枚の写真を選択してください。ライブラリで画像またはフォルダを読み込み、写真を選択してから書き出してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出至少需要选中一张照片。请在图库中导入图像或文件夹，选择照片后再点“导出”。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯出至少需要選取一張照片。請在圖庫中匯入影像或資料夾，選取照片後再按「匯出」。"
+          }
+        }
+      }
+    },
+    "Import Images…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画像を読み込む…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入图像…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入影像…"
+          }
+        }
+      }
+    },
+    "Import PNG Watermark…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 透かしを読み込む…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入 PNG 水印…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入 PNG 浮水印…"
+          }
+        }
+      }
+    },
+
+    "Import images before exporting": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出す前に画像を読み込んでください"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出前请先导入图像"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯出前請先匯入影像"
+          }
+        }
+      }
+    },
+    "Import images in the Library, select at least one photo, then return to Export.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライブラリで画像を読み込み、少なくとも 1 枚の写真を選択してから書き出しに戻ってください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在图库中导入图像，至少选择一张照片后再返回导出页。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在圖庫中匯入影像，至少選取一張照片後再返回匯出頁。"
+          }
+        }
+      }
+    },
+    "Import photos or a folder to select images for Develop and Export.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "写真またはフォルダを読み込むと、画像を選択して現像や書き出しができます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入照片或文件夹后，即可选择图像进行冲洗和导出。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "匯入照片或資料夾後，即可選擇影像進行沖洗和匯出。"
+          }
+        }
+      }
+    },
+    "No selected image can be exported. Return to the Library and select an available photo.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "書き出せる選択画像がありません。ライブラリに戻り、使用可能な写真を選択してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没有可导出的已选图像。请返回图库并选择可用照片。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沒有可匯出的已選影像。請返回圖庫並選擇可用照片。"
+          }
+        }
+      }
+    },
+
+    "Template applied. Name and save this watermark recipe, then choose Add to original or Replace original to preview it.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テンプレートを適用しました。透かしレシピに名前を付けて保存し、「元画像に追加」または「元画像を置換」を選択してプレビューしてください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模板已应用。请命名并保存水印配方，再选择“叠加原片”或“替换原片”查看预览。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "範本已套用。請命名並儲存浮水印配方，再選擇「疊加原片」或「替換原片」查看預覽。"
+          }
+        }
+      }
+    },
+    "Watermark recipe saved. Choose Add to original or Replace original to show it in the export preview.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透かしレシピを保存しました。「元画像に追加」または「元画像を置換」を選択して、書き出しプレビューで確認してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "水印配方已保存。请选择“叠加原片”或“替换原片”，在导出预览中查看效果。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浮水印配方已儲存。請選擇「疊加原片」或「替換原片」，在匯出預覽中查看效果。"
+          }
+        }
+      }
+    },
+    "A watermark recipe with this name already exists": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同じ名前の透かしレシピがすでにあります。別の名前を使用してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已存在同名水印配方，请使用其他名称。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同名的浮水印配方已存在，請使用其他名稱。"
+          }
+        }
+      }
+    },
+    "Choose a PNG watermark before saving a recipe": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レシピを保存する前に PNG 透かしを選択してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存配方前请先选择 PNG 水印。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "儲存配方前請先選擇 PNG 浮水印。"
+          }
+        }
+      }
+    },
+    "Enter a watermark recipe name": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透かしレシピ名を入力してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入水印配方名称"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請輸入浮水印配方名稱"
+          }
+        }
+      }
+    },
+    "Import and select a PNG watermark before setting position and size.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "位置とサイズを設定する前に、PNG 透かしを読み込んで選択してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先导入并选择 PNG 水印后，才能设置位置和大小。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "先匯入並選擇 PNG 浮水印後，才能設定位置和大小。"
+          }
+        }
+      }
+    },
+    "PNG Watermarks": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 透かし"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 水印"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 浮水印"
+          }
+        }
+      }
+    },
+    "PNG watermark imported and placed at bottom right. You can now choose position, size and a recipe name.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 透かしを読み込み、右下に配置しました。位置、サイズ、レシピ名を選択できます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 水印已导入并放在右下角。现在可选择位置、大小和配方名称。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 浮水印已匯入並放在右下角。現在可選擇位置、大小和配方名稱。"
+          }
+        }
+      }
+    },
+    "PNG watermark selected. Choose position and size for this export batch.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 透かしを選択しました。この書き出しバッチの位置とサイズを設定してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选择 PNG 水印。请为本次导出批次设置位置和大小。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已選擇 PNG 浮水印。請為本次匯出批次設定位置和大小。"
+          }
+        }
+      }
+    },
+    "Saved Watermark Recipes": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存済みの透かしレシピ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存的水印配方"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已儲存的浮水印配方"
+          }
+        }
+      }
+    },
+    "Saved watermark recipe selected. Adjust position or size, then update the recipe if wanted.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存済みの透かしレシピを選択しました。位置またはサイズを調整して、必要に応じてレシピを更新してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已选择保存的水印配方。可调整位置或大小，再按需更新配方。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已選擇已儲存的浮水印配方。可調整位置或大小，再依需要更新配方。"
+          }
+        }
+      }
+    },
+    "Select PNG Watermark": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PNG 透かしを選択"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择 PNG 水印"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選擇 PNG 浮水印"
+          }
+        }
+      }
+    },
+    "Top Left": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左上"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左上角"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "左上角"
+          }
+        }
+      }
+    },
+    "Top Right": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右上"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右上角"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "右上角"
+          }
+        }
+      }
+    },
+    "Update Recipe": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "レシピを更新"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新配方"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新配方"
+          }
+        }
+      }
+    },
+
+    "Watermark is off. Choose Add to original or Replace original to configure a batch watermark.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透かしはオフです。「元画像に追加」または「元画像を置換」を選択してバッチ透かしを設定してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "水印已关闭。请选择“叠加原片”或“替换原片”来配置批次水印。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浮水印已關閉。請選擇「疊加原片」或「替換原片」來設定批次浮水印。"
+          }
+        }
+      }
+    },
+    "Watermark position changed for this export batch.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この書き出しバッチの透かし位置を変更しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已修改本次导出批次的水印位置。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已修改本次匯出批次的浮水印位置。"
+          }
+        }
+      }
+    },
+    "Watermark recipe renamed without changing its watermark settings.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透かし設定を変更せずに透かしレシピの名前を変更しました。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "水印配方已重命名，水印设置未改变。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浮水印配方已重新命名，浮水印設定未變更。"
+          }
+        }
+      }
+    },
+    "Watermark recipe updated. The export preview now uses the batch draft.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透かしレシピを更新しました。書き出しプレビューは現在のバッチ下書きを使用します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "水印配方已更新。导出预览现在使用当前批次草稿。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "浮水印配方已更新。匯出預覽現在使用目前批次草稿。"
+          }
+        }
+      }
+    },
+    "Drag the watermark on the preview. Drag its corners to resize, and the dot above it to rotate.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プレビュー上で透かしをドラッグしてください。角をドラッグするとサイズ変更し、上の点をドラッグすると回転します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请在预览中拖动水印。拖动角点可缩放，拖动上方圆点可旋转。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "請在預覽中拖動浮水印。拖動角點可縮放，拖動上方圓點可旋轉。"
+          }
+        }
+      }
+    },
+    "Quick Position": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "クイック配置"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷位置"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷位置"
+          }
+        }
+      }
+    },
+    "Rename Watermark Recipe": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "透かしレシピの名前を変更"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重命名水印配方"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重新命名浮水印配方"
           }
         }
       }

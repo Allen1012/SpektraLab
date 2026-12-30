@@ -1517,6 +1517,8 @@
     "$src/Services/LibraryShelf.swift",
     "$src/Services/LayerShelf.swift",
     "$src/Services/WatermarkShelf.swift",
+    "$src/Services/KeptFileAside.swift",
+    "$src/Services/WatermarkRecipeStore.swift",
     "$here/tools/watermark_model_selftest.swift"
    ],
    "run": "\"$out/watermark_model_selftest\" && \"$out/watermark_model_selftest\" --self-test",

@@ -34,9 +34,21 @@ final class WatermarkRecipeStore {
     func recipe(_ id: WatermarkRecipe.ID) -> WatermarkRecipe? { recipes.first { $0.id == id } }
 
     /// Adds a complete recipe only. Geometry templates cannot reach this method until a PNG has been selected.
+    /// An existing name is refused rather than silently becoming a numbered second recipe.
     @discardableResult
     func add(name: String, placements: [WatermarkPlacement]) -> WatermarkRecipe? {
-        guard let recipe = WatermarkRecipe(name: uniqueName(name), placements: placements) else { return nil }
+        guard let clean = WatermarkRecipe.cleanName(name) else {
+            problem = L("Enter a watermark recipe name")
+            return nil
+        }
+        guard !taken(clean) else {
+            problem = L("A watermark recipe with this name already exists")
+            return nil
+        }
+        guard let recipe = WatermarkRecipe(name: clean, placements: placements) else {
+            problem = L("Choose a PNG watermark before saving a recipe")
+            return nil
+        }
         return commit(recipes + [recipe]) ? recipe : nil
     }
 
@@ -51,10 +63,17 @@ final class WatermarkRecipeStore {
 
     @discardableResult
     func rename(_ id: WatermarkRecipe.ID, to name: String) -> Bool {
-        guard let i = recipes.firstIndex(where: { $0.id == id }),
-              let clean = WatermarkRecipe.cleanName(name) else { return false }
+        guard let i = recipes.firstIndex(where: { $0.id == id }) else { return false }
+        guard let clean = WatermarkRecipe.cleanName(name) else {
+            problem = L("Enter a watermark recipe name")
+            return false
+        }
+        guard !taken(clean, excluding: id) else {
+            problem = L("A watermark recipe with this name already exists")
+            return false
+        }
         var next = recipes
-        guard let replacement = WatermarkRecipe(id: id, name: uniqueName(clean, excluding: id), placements: next[i].placements) else { return false }
+        guard let replacement = WatermarkRecipe(id: id, name: clean, placements: next[i].placements) else { return false }
         next[i] = replacement
         return commit(next)
     }
@@ -65,15 +84,10 @@ final class WatermarkRecipeStore {
         return commit(recipes.filter { $0.id != id })
     }
 
-    private func uniqueName(_ proposed: String, excluding id: UUID? = nil) -> String {
-        let clean = WatermarkRecipe.cleanName(proposed) ?? L("Watermark")
-        let taken = Set(recipes.filter { $0.id != id }.map { $0.name.lowercased() })
-        guard taken.contains(clean.lowercased()) else { return clean }
-        for suffix in 2...999 {
-            let candidate = String(clean.prefix(max(1, 80 - " \(suffix)".count))) + " \(suffix)"
-            if !taken.contains(candidate.lowercased()) { return candidate }
-        }
-        return clean
+    func clearProblem() { problem = nil }
+
+    private func taken(_ name: String, excluding id: UUID? = nil) -> Bool {
+        recipes.contains { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }
     }
 
     private func load() {
