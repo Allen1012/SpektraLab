@@ -7,24 +7,15 @@ import SwiftUI
 import UIKit
 
 struct WatermarkCanvasEditor: View {
-    let placements: [WatermarkPlacement]
-    @Binding var selected: UUID?
-    @Binding var selectedVisible: Bool
+    let scope: any WatermarkEditingScope
     let canvas: CGSize
-    var canvases: WatermarkCanvases? = nil
-    var holdsBase = false
     let store: WatermarkStore
-    var drawsLive: (WatermarkPlacement) -> Bool = { _ in true }
-    let changed: (UUID, WatermarkPlacement) -> Void
-    let began: () -> Void
-    let ended: () -> Void
 
     @Environment(\.displayScale) private var scale
     @State private var drag: (touch: WatermarkTouch, start: WatermarkPlacement, at: CGPoint)?
     @State private var guides: WatermarkGuides = []
 
     private static let handle = WatermarkCanvasStage.handle
-    private static let reach = WatermarkCanvasStage.handleReach
     private static let rotateDistance = WatermarkCanvasStage.rotateDistance
     private static let snapTolerance = WatermarkCanvasStage.snapTolerance
 
@@ -33,7 +24,7 @@ struct WatermarkCanvasEditor: View {
     }
 
     private func space(_ placement: WatermarkPlacement) -> WatermarkStageHit.Space {
-        WatermarkStageHit.space(placement, shown: canvas, canvases: canvases, holdsBase: holdsBase)
+        WatermarkStageHit.space(placement, shown: canvas, canvases: scope.canvases, holdsBase: scope.holdsBase)
     }
 
     private func local(_ placement: WatermarkPlacement) -> WatermarkFrame {
@@ -42,23 +33,26 @@ struct WatermarkCanvasEditor: View {
     }
 
     var body: some View {
+        let placements = scope.placements
+        let selection = scope.selection
         ZStack(alignment: .topLeading) {
-            ForEach(placements.filter { $0.on && drawsLive($0) }) { markView($0) }
+            ForEach(placements.filter { $0.on && scope.drawsLive($0) }) { markView($0) }
             ForEach(WatermarkGeometry.lines(for: guides, canvas: canvas), id: \.from.x) { line in
                 Path { $0.move(to: line.from); $0.addLine(to: line.to) }
                     .stroke(Theme.accent, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            if selectedVisible, let selected, let placement = placements.first(where: { $0.id == selected }) {
+            if selection.controlsVisible, let selected = selection.placementID, let placement = placements.first(where: { $0.id == selected }) {
                 handles(placement)
             }
         }
         .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
+        .contentShape(Rectangle())
         .overlay { pointer.padding(-WatermarkCanvasStage.pointerMargin) }
         .simultaneousGesture(SpatialTapGesture().onEnded { tap in
             // A blank click only hides the editor chrome. It does not clear the placement or modify data.
-            if selected != nil && WatermarkStageHit.hit(tap.location, in: placements, selected: selected, shown: canvas,
-                                                        canvases: canvases, holdsBase: holdsBase, aspect: aspect) == nil {
-                selectedVisible = false
+            if selection.placementID != nil && WatermarkStageHit.hit(tap.location, in: placements, selected: selection.placementID, shown: canvas,
+                                                        canvases: scope.canvases, holdsBase: scope.holdsBase, aspect: aspect) == nil {
+                scope.hideControls()
             }
         })
         .onDisappear { finish() }
@@ -98,19 +92,18 @@ struct WatermarkCanvasEditor: View {
         WatermarkPointer(inset: WatermarkCanvasStage.pointerMargin,
                          takes: { point in hit(point) != nil },
                          began: { point in
-                            guard drag == nil, let touch = hit(point), let start = placements.first(where: { $0.id == touch.placement }) else { return }
-                            selected = touch.placement
-                            selectedVisible = true
+                            guard drag == nil, let touch = hit(point), let start = scope.placements.first(where: { $0.id == touch.placement }) else { return }
+                            scope.select(touch.placement)
                             drag = (touch, start, point)
-                            began()
+                            scope.beginGesture()
                          },
                          moved: { start, point in move(to: point, from: start) },
                          ended: { finish() })
     }
 
     private func hit(_ point: CGPoint) -> WatermarkTouch? {
-        WatermarkStageHit.hit(point, in: placements, selected: selected, shown: canvas, canvases: canvases,
-                               holdsBase: holdsBase, aspect: aspect)
+        WatermarkStageHit.hit(point, in: scope.placements, selected: scope.selection.placementID, shown: canvas,
+                               canvases: scope.canvases, holdsBase: scope.holdsBase, aspect: aspect)
     }
 
     private func move(to point: CGPoint, from startLocation: CGPoint) {
@@ -137,13 +130,13 @@ struct WatermarkCanvasEditor: View {
             if !MacModifiers.shift { next.rotation = WatermarkGeometry.snapped(next, canvas: startSpace.canvas, aspect: a, tolerance: 0).placement.rotation }
         }
         guides = held
-        changed(drag.start.id, next)
+        scope.replace(drag.start.id, with: next)
     }
 
     private func finish() {
-        defer { guides = []; drag = nil; ended() }
-        guard let drag, let current = placements.first(where: { $0.id == drag.start.id }) else { return }
+        defer { guides = []; drag = nil; scope.endGesture() }
+        guard let drag, let current = scope.placements.first(where: { $0.id == drag.start.id }) else { return }
         let space = space(current)
-        changed(current.id, WatermarkGeometry.settled(current, canvas: space.canvas, aspect: aspect(current.mark)))
+        scope.replace(current.id, with: WatermarkGeometry.settled(current, canvas: space.canvas, aspect: aspect(current.mark)))
     }
 }

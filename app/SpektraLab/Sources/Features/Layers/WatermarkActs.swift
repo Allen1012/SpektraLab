@@ -42,15 +42,14 @@ extension OpenFrameSession {
         return p.id
     }
 
-    /// ⌫, the row's 删除, the page's 删除: the placement goes, asking nothing (Undo brings it back). The pick moves to the
-    /// row that took its place, or none.
+    /// ⌫, the row's 删除, the page's 删除: the placement goes, asking nothing (Undo brings it back). If it was picked,
+    /// the shared canvas selection is cleared so it cannot expose controls for a removed placement.
     func removeWatermark(_ id: UUID) {
-        guard !markActRefused(), let i = edit.watermarks.firstIndex(where: { $0.id == id }) else { return }
-        let list = edit.watermarks
+        guard !markActRefused(), edit.watermarks.contains(where: { $0.id == id }) else { return }
         change { $0.watermarks.removeAll { $0.id == id } }
         if watermarkPick == id {
-            // The rows are topmost first: the one drawn under it is the next row down; else the one above.
-            watermarkPick = i > 0 ? list[i - 1].id : list.count > 1 ? list[i + 1].id : nil
+            watermarkPick = nil
+            watermarkSelected = false
         }
     }
 

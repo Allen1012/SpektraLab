@@ -69,9 +69,6 @@ struct WatermarkCanvasStage: View {
     /// Where the 底片 canvas is on it (nil: unknown, every mark measured on `shown`).
     var canvases: WatermarkCanvases? = nil
     @Environment(AppServices.self) private var model
-    @Environment(\.displayScale) private var scale
-    @State private var drag: (touch: WatermarkTouch, start: WatermarkPlacement, at: CGPoint)?
-    @State private var guides: WatermarkGuides = []
     static let handle: CGFloat = 9
     static let handleReach: Double = 9
     static let rotateDistance: Double = 26
@@ -84,36 +81,8 @@ struct WatermarkCanvasStage: View {
     private var canvas: CGSize { shown.size }
     private var store: WatermarkStore { model.watermarks }
 
-    private func aspect(_ mark: UUID) -> Double {
-        guard let i = store.info(mark), i.w > 0, i.h > 0 else { return 1 }
-        return Double(i.w) / Double(i.h)
-    }
-
-    /// The canvas `p` is measured on, and its map onto this view's (`shown`'s, top-left origin).
-    private func space(_ p: WatermarkPlacement) -> WatermarkStageHit.Space {
-        WatermarkStageHit.space(p, shown: shown.size, canvases: canvases, holdsBase: session.edit.holdsBase)
-    }
-
-    /// `p` as drawn on this view.
-    private func local(_ p: WatermarkPlacement) -> WatermarkFrame {
-        let sp = space(p)
-        return WatermarkGeometry.frame(of: p, canvas: sp.canvas, aspect: aspect(p.mark)).through(sp.toLocal)
-    }
-
-    /// Whether the overlay draws `p`'s pixels: a 成片 mark always; a 底片 one only while the page's picture is not of it.
-    private func drawsLive(_ p: WatermarkPlacement) -> Bool {
-        guard space(p).isBase else { return true }
-        return !session.developedBaseMarks.contains(p)
-    }
-
     var body: some View {
-        WatermarkCanvasEditor(placements: session.shownMarks,
-                              selected: Binding(get: { session.watermarkPick }, set: { session.watermarkPick = $0 }),
-                              selectedVisible: Binding(get: { session.watermarkSelected }, set: { session.watermarkSelected = $0 }),
-                              canvas: canvas, canvases: canvases, holdsBase: session.edit.holdsBase, store: store,
-                              drawsLive: drawsLive,
-                              changed: { id, placement in session.moveWatermark(id) { $0 = placement } },
-                              began: { session.beganWatermark() }, ended: { session.endedWatermark() })
+        WatermarkCanvasEditor(scope: OriginalWatermarkScope(session: session), canvas: canvas, store: store)
             .position(x: shown.midX, y: shown.midY)
             .onAppear { session.watermarkCanvas = canvas; session.watermarkCanvases = canvases }
             .onChange(of: canvas) { _, now in session.watermarkCanvas = now }

@@ -15,9 +15,16 @@ struct ExportWatermarkCanvasStage: View {
 
     var body: some View {
         GeometryReader { geometry in
-            WatermarkCanvasEditor(placements: placements, selected: $selected, selectedVisible: $selectedVisible,
-                                  canvas: geometry.size, store: store, changed: changed,
-                                  began: { interactionChanged(true) }, ended: { interactionChanged(false) })
+            WatermarkCanvasEditor(scope: ExportWatermarkScope(
+                                    placements: { placements },
+                                    selection: { .init(placementID: selected, controlsVisible: selectedVisible) },
+                                    select: { id in selected = id; selectedVisible = true },
+                                    hideControls: { selectedVisible = false },
+                                    removeSelection: { id in if selected == id { selected = nil; selectedVisible = false } },
+                                    beginGesture: { interactionChanged(true) },
+                                    replace: changed,
+                                    endGesture: { interactionChanged(false) }),
+                                  canvas: geometry.size, store: store)
         }
         .accessibilityIdentifier("export.watermark.stage")
     }

@@ -623,6 +623,58 @@ func recipeStoreChecks(_ c: inout Checker) {
              "renaming to the current name does not change recipe content")
 }
 
+func selectionStateChecks(_ c: inout Checker) {
+    let first = UUID(), second = UUID()
+    var state = WatermarkSelectionState()
+    c.expect(state.placementID == nil && !state.controlsVisible, "a new watermark selection has no placement or controls")
+    state.select(first)
+    c.expect(state.placementID == first && state.controlsVisible, "selecting a watermark remembers it and shows controls")
+    state.hideControls()
+    c.expect(state.placementID == first && !state.controlsVisible, "a blank canvas tap hides controls without clearing the placement")
+    state.select(first)
+    c.expect(state.placementID == first && state.controlsVisible, "tapping the same watermark restores controls")
+    state.select(second)
+    c.expect(state.placementID == second && state.controlsVisible, "switching layers selects the new placement and shows controls")
+    state.remove(second)
+    c.expect(state.placementID == nil && !state.controlsVisible, "deleting the selected placement clears selection and controls")
+}
+
+@MainActor
+func exportScopeChecks(_ c: inout Checker) {
+    let originalMark = UUID(), draftMark = UUID()
+    let original = [WatermarkPlacement(mark: originalMark, dx: 0.1, dy: 0.1, size: 0.2)]
+    var draft = [WatermarkPlacement(mark: draftMark, dx: 0.2, dy: 0.2, size: 0.2)]
+    var selection = WatermarkSelectionState()
+    var gestureBegan = 0
+    var gestureEnded = 0
+    let scope = ExportWatermarkScope(
+        placements: { draft }, selection: { selection },
+        select: { selection.select($0) }, hideControls: { selection.hideControls() },
+        removeSelection: { selection.remove($0) }, beginGesture: { gestureBegan += 1 },
+        replace: { id, placement in if let index = draft.firstIndex(where: { $0.id == id }) { draft[index] = placement } },
+        endGesture: { gestureEnded += 1 })
+
+    let draftID = draft[0].id
+    scope.select(draftID)
+    scope.beginGesture()
+    var moved = draft[0]
+    moved.dx = 0.7
+    scope.replace(draftID, with: moved)
+    c.expect(draft[0].dx == 0.7 && original[0].dx == 0.1,
+             "the export scope updates only its draft and never the original placements")
+    c.expect(gestureBegan == 1 && gestureEnded == 0,
+             "the export scope begins interaction without requesting a preview refresh")
+    scope.endGesture()
+    c.expect(gestureEnded == 1,
+             "the export scope signals the caller once when the gesture ends")
+    scope.hideControls()
+    c.expect(selection.placementID == draftID && !selection.controlsVisible,
+             "the export scope hides controls without discarding the draft selection")
+    scope.removeSelection(for: draftID)
+    c.expect(selection.placementID == nil && !selection.controlsVisible,
+             "the export scope clears selection when its selected draft is deleted")
+}
+
 @main
 enum Main {
     @MainActor static func main() {
@@ -636,6 +688,8 @@ enum Main {
             ruleChecks(&c, r)
             exportRecipeChecks(&c)
             recipeStoreChecks(&c)
+            selectionStateChecks(&c)
+            exportScopeChecks(&c)
             gestureChecks(&c, r)
             historyChecks(&c)
             return c
