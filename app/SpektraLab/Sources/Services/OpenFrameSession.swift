@@ -1828,6 +1828,8 @@ final class OpenFrameSession {
             watermarkOverlayLive = watermarkPick != nil
         }
     }
+    /// The watermark inspector is open even before the first mark exists.
+    var watermarkInspectorOpen = false
     /// Whether the picked watermark wears its handles on the canvas: a click off it puts them away, the row stays
     /// picked (and ↑ ↓ ← → walk the rows and the photographs again); a click on it, or its row, brings them back.
     var watermarkSelected = false

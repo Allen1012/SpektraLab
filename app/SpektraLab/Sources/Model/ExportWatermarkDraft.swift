@@ -50,10 +50,11 @@ extension ExportWatermarkPlan {
         }
     }
 
-    func editingPlacements(for frameID: UUID) -> [WatermarkPlacement] {
-        guard mode != .off else { return [] }
+    func editingPlacements(for frameID: UUID, original: [WatermarkPlacement] = []) -> [WatermarkPlacement] {
+        guard mode == .on else { return [] }
         switch overrides[frameID] ?? .followRecipe {
         case .followRecipe:
+            if usesOriginal { return WatermarkRecipe.finished(original) }
             guard recipeStatus != .deleted, recipeStatus != .unreadable else { return [] }
             return WatermarkRecipe.finished(batchPlacements)
         case .custom(let placements): return WatermarkRecipe.finished(placements)
@@ -68,16 +69,18 @@ extension ExportWatermarkPlan {
 
     func watermarkAccessibilityLabel(frameState: ExportWatermarkFrameState,
                                      hasOriginalWatermarks: Bool) -> String {
-        var words = [L("Watermark") + "：" + frameState.title]
         switch mode {
         case .off:
-            words = [L("Watermark is off")]
-        case .append:
-            if hasOriginalWatermarks { words.append(L("Original watermarks are still preserved")) }
-        case .replace:
-            if hasOriginalWatermarks { words.append(L("Original watermarks will be replaced")) }
+            return L("Watermark is off. No watermark will be exported.")
+        case .on:
+            if frameState == .disabled {
+                return L("Watermark") + "：" + frameState.title + "，" + L("This picture will have no watermark.")
+            }
+            let source = hasOriginalWatermarks && usesOriginal
+                ? L("Uses the shared watermark set")
+                : L("Export uses the selected watermark set.")
+            return L("Watermark") + "：" + frameState.title + "，" + source
         }
-        return words.joined(separator: "，")
     }
 
     mutating func restoreFollow(for frameID: UUID) {
@@ -94,11 +97,12 @@ extension ExportWatermarkPlan {
         overrides[frameID] = .custom(WatermarkRecipe.finished(placements))
     }
 
-    mutating func updateCustom(for frameID: UUID, _ update: (inout [WatermarkPlacement]) -> Void) {
-        guard mode != .off, frameState(for: frameID) != .disabled else { return }
+    mutating func updateCustom(for frameID: UUID, original: [WatermarkPlacement] = [],
+                               _ update: (inout [WatermarkPlacement]) -> Void) {
+        guard mode == .on, frameState(for: frameID) != .disabled else { return }
         if case .followRecipe = overrides[frameID] ?? .followRecipe,
            recipeStatus == .deleted || recipeStatus == .unreadable { return }
-        var placements = editingPlacements(for: frameID)
+        var placements = editingPlacements(for: frameID, original: original)
         let associatedRecipeID: WatermarkRecipe.ID?
         if case .custom = overrides[frameID] {
             associatedRecipeID = customRecipeIDs[frameID]
@@ -114,6 +118,7 @@ extension ExportWatermarkPlan {
         var placements = batchPlacements
         update(&placements)
         batchPlacements = WatermarkRecipe.finished(placements)
+        usesOriginal = false
     }
 
     mutating func apply(_ recipe: WatermarkRecipe, to frameID: UUID?) -> Bool {
@@ -126,6 +131,7 @@ extension ExportWatermarkPlan {
             batchPlacements = next
             recipeID = recipe.id
             recipeStatus = .available
+            usesOriginal = false
         }
         return true
     }
@@ -133,11 +139,13 @@ extension ExportWatermarkPlan {
     mutating func clearBatchRecipeAssociation() {
         recipeID = nil
         recipeStatus = nil
+        if batchPlacements.isEmpty { usesOriginal = true }
     }
 
     mutating func syncCustomToBatch(from frameID: UUID) -> Bool {
         guard case .custom(let placements) = overrides[frameID] else { return false }
         batchPlacements = WatermarkRecipe.finished(placements)
+        usesOriginal = false
         overrides[frameID] = nil
         customRecipeIDs[frameID] = nil
         return true

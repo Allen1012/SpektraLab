@@ -8,7 +8,7 @@ import UIKit
 
 struct WatermarkPage: View {
     let session: OpenFrameSession
-    let placement: WatermarkPlacement
+    let placement: WatermarkPlacement?
     @Environment(AppServices.self) private var model
     @State private var importing = false
     @State private var refusal: (name: String, refusal: WatermarkRefusal)?
@@ -24,6 +24,7 @@ struct WatermarkPage: View {
                                         selectedRecipeID: $recipeID,
                                         importPNG: { Task { @MainActor in await importWatermarkPNGs() } },
                                         importing: importing,
+                                        manage: { WatermarkAddDisc.openSettings(model) },
                                         stageNote: stageNote)
                 if let selected = currentPlacement {
                     FoldRule()
@@ -76,7 +77,7 @@ struct WatermarkPage: View {
     }
 
     private var currentPlacement: WatermarkPlacement? {
-        let id = session.watermarkPick ?? placement.id
+        let id = session.watermarkPick ?? placement?.id
         return session.edit.watermarks.first { $0.id == id }
     }
 

@@ -574,23 +574,39 @@ func exportRecipeChecks(_ c: inout Checker) {
     var original = FrameEdit()
     var base = mark(first); base.stage = .base
     original.watermarks = [mark(second), base]
-    let plan = ExportWatermarkPlan(mode: .append, batchPlacements: [mark(third), mark(gone)])
-    let appended = ExportWatermarkResolver.resolve(plan: plan, frameID: frameID, edit: original, isComposite: false,
+    let plan = ExportWatermarkPlan(mode: .on, usesOriginal: false, batchPlacements: [mark(third), mark(gone)])
+    let configured = ExportWatermarkResolver.resolve(plan: plan, frameID: frameID, edit: original, isComposite: false,
                                                     availableMarks: [first, second, third])
-    c.expect(appended.sourcePolicy == .original && appended.finishedMarks.map(\.mark) == [second, third]
-             && appended.missingMarks == [gone], "append keeps original finished marks and filters a missing export PNG")
+    c.expect(configured.sourcePolicy == .suppress && configured.finishedMarks.map(\.mark) == [third]
+             && configured.missingMarks == [gone],
+             "a configured export set replaces original watermarks and filters a missing export PNG")
 
-    let replacement = ExportWatermarkPlan(mode: .replace, batchPlacements: [mark(third)])
+    let follows = ExportWatermarkResolver.resolve(plan: ExportWatermarkPlan(mode: .on, usesOriginal: true),
+                                                  frameID: frameID, edit: original, isComposite: false,
+                                                  availableMarks: [first, second, third])
+    c.expect(follows.sourcePolicy == .original && follows.finishedMarks.map(\.mark) == [second]
+             && follows.allowsFullRenderCache,
+             "on with no export edit uses the original watermark set")
+
+    let noPlan = ExportWatermarkResolver.resolve(plan: nil, frameID: frameID, edit: original, isComposite: false,
+                                                 availableMarks: [first, second, third])
+    c.expect(noPlan.sourcePolicy == .original && noPlan.finishedMarks.map(\.mark) == [second]
+             && noPlan.allowsFullRenderCache,
+             "an export without an explicit watermark plan keeps the original watermark behaviour")
+
+    let replacement = ExportWatermarkPlan(mode: .on, usesOriginal: false, batchPlacements: [mark(third)])
     let replaced = ExportWatermarkResolver.resolve(plan: replacement, frameID: frameID, edit: original, isComposite: false,
                                                     availableMarks: [first, second, third])
     c.expect(replaced.sourcePolicy == .suppress && replaced.finishedMarks.map(\.mark) == [third]
-             && !replaced.allowsFullRenderCache, "replace suppresses original base and finished marks and rejects a cached base image")
+             && !replaced.allowsFullRenderCache,
+             "a configured export set suppresses original base and finished marks and rejects a cached base image")
 
     let off = ExportWatermarkResolver.resolve(plan: ExportWatermarkPlan(), frameID: frameID, edit: original, isComposite: false,
                                               availableMarks: [first, second, third])
-    c.expect(off.sourcePolicy == .original && off.finishedMarks.map(\.mark) == [second], "off is the original watermark behaviour")
+    c.expect(off.sourcePolicy == .suppress && off.finishedMarks.isEmpty && !off.allowsFullRenderCache,
+             "off suppresses every watermark including the original set")
 
-    var mutable = ExportWatermarkPlan(mode: .append, batchPlacements: [mark(third)])
+    var mutable = ExportWatermarkPlan(mode: .on, usesOriginal: false, batchPlacements: [mark(third)])
     let snapshot = mutable.snapshot()
     mutable.batchPlacements = [mark(fourth)]
     c.expect(snapshot.exportPlacements(for: frameID).map(\.mark) == [third]
@@ -612,7 +628,7 @@ func exportSessionChecks(_ c: inout Checker) {
     let originalWatermarks = original.watermarks
     let allMarks: Set<UUID> = [firstMark, secondMark, thirdMark, originalBaseMark, originalFinishedMark]
 
-    var initial = ExportWatermarkPlan(mode: .append, batchPlacements: [placed(firstMark)])
+    var initial = ExportWatermarkPlan(mode: .on, usesOriginal: false, batchPlacements: [placed(firstMark)])
     var draft = ExportWatermarkDraft(plan: initial)
     draft.perform { plan in
         plan.updateCustom(for: firstFrame) { $0[0].dx = 0.4 }
@@ -626,20 +642,13 @@ func exportSessionChecks(_ c: inout Checker) {
     c.expect(firstResolved.exportFinishedMarks.first?.dx == 0.4 && secondResolved.exportFinishedMarks.first?.dx == 0,
              "S01: the other picture keeps the unchanged batch default")
 
-    var skippedAppend = initial
-    skippedAppend.overrides[firstFrame] = .disabled
-    var skippedReplace = skippedAppend
-    skippedReplace.mode = .replace
-    let appendSkipped = ExportWatermarkResolver.resolve(plan: skippedAppend, frameID: firstFrame, edit: original,
-                                                        isComposite: false, availableMarks: allMarks)
-    let replaceSkipped = ExportWatermarkResolver.resolve(plan: skippedReplace, frameID: firstFrame, edit: original,
-                                                         isComposite: false, availableMarks: allMarks)
-    c.expect(appendSkipped.sourcePolicy == .original && appendSkipped.finishedMarks == [originalFinished]
-             && appendSkipped.exportFinishedMarks.isEmpty,
-             "S02: append plus disabled keeps both original stages and adds no export watermark")
-    c.expect(replaceSkipped.sourcePolicy == .suppress && replaceSkipped.finishedMarks.isEmpty
-             && !replaceSkipped.allowsFullRenderCache,
-             "S02: replace plus disabled suppresses original base and finished marks and rejects the old base cache")
+    var skipped = initial
+    skipped.overrides[firstFrame] = .disabled
+    let skippedResolved = ExportWatermarkResolver.resolve(plan: skipped, frameID: firstFrame, edit: original,
+                                                           isComposite: false, availableMarks: allMarks)
+    c.expect(skippedResolved.sourcePolicy == .suppress && skippedResolved.finishedMarks.isEmpty
+             && skippedResolved.exportFinishedMarks.isEmpty,
+             "S02: a skipped picture has no watermark, including its original set")
 
     var synced = initial
     synced.overrides[firstFrame] = .custom([placed(secondMark, dx: 0.65)])
@@ -678,12 +687,16 @@ func exportSessionChecks(_ c: inout Checker) {
     c.expect(original.watermarks == originalWatermarks,
              "S05: export-only adjustments never change original FrameEdit watermarks")
 
-    let appendLabel = skippedAppend.watermarkAccessibilityLabel(frameState: .disabled, hasOriginalWatermarks: true)
-    let replaceLabel = skippedReplace.watermarkAccessibilityLabel(frameState: .disabled, hasOriginalWatermarks: true)
-    c.expect(appendLabel.contains(ExportWatermarkFrameState.disabled.title)
-             && appendLabel.contains(L("Original watermarks are still preserved"))
-             && replaceLabel.contains(L("Original watermarks will be replaced")),
-             "S07: accessibility labels distinguish skipping, preserving and replacing original watermarks")
+    let disabledLabel = skipped.watermarkAccessibilityLabel(frameState: .disabled, hasOriginalWatermarks: true)
+    let sharedLabel = ExportWatermarkPlan(mode: .on, usesOriginal: true)
+        .watermarkAccessibilityLabel(frameState: .followRecipe, hasOriginalWatermarks: true)
+    let selectedLabel = initial.watermarkAccessibilityLabel(frameState: .followRecipe, hasOriginalWatermarks: true)
+    let offLabel = ExportWatermarkPlan().watermarkAccessibilityLabel(frameState: .disabled, hasOriginalWatermarks: true)
+    c.expect(disabledLabel.contains(L("This picture will have no watermark."))
+             && sharedLabel.contains(L("Uses the shared watermark set"))
+             && selectedLabel.contains(L("Export uses the selected watermark set."))
+             && offLabel.contains(L("Watermark is off. No watermark will be exported.")),
+             "S07: accessibility labels describe the one shared watermark set and complete suppression")
 
     var deletedDefault = initial
     deletedDefault.recipeID = UUID()
@@ -725,8 +738,8 @@ func exportSessionChecks(_ c: inout Checker) {
 
     let off = ExportWatermarkResolver.resolve(plan: ExportWatermarkPlan(recipeStatus: .deleted), frameID: firstFrame,
                                               edit: original, isComposite: false, availableMarks: [])
-    c.expect(off.sourcePolicy == .original && off.finishedMarks == [originalFinished] && off.diagnostics.isEmpty,
-             "off keeps original behaviour and does not resolve a deleted association")
+    c.expect(off.sourcePolicy == .suppress && off.finishedMarks.isEmpty && off.diagnostics.isEmpty,
+             "off suppresses original watermarks and does not resolve a deleted association")
 }
 
 @MainActor
@@ -759,7 +772,8 @@ func exportAssociationChecks(_ c: inout Checker) {
         exportRecipe.watermarkRecipeID = saved.id
         let plan = ExportWatermarkAssociation.batchPlan(for: exportRecipe, explicit: nil,
                                                         availability: { store.availability(of: $0) })
-        c.expect(plan?.mode == .append && plan?.recipeID == saved.id && plan?.recipeStatus == .available
+        c.expect(plan?.mode == .on && plan?.usesOriginal == false && plan?.recipeID == saved.id
+                 && plan?.recipeStatus == .available
                  && plan?.batchPlacements.map(\.mark) == [placement.mark],
                  "a direct export with an associated recipe freezes that recipe as its batch default")
         let explicit = ExportWatermarkPlan()

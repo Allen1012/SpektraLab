@@ -80,6 +80,7 @@ extension OpenFrameSession {
             maskPick = row.maskID
             watermarkPick = row.watermarkID
             repairPick = row.repairID
+            watermarkInspectorOpen = row.watermarkID != nil
             // 修复 owns the canvas while its row is picked: a mask tool is put down with it (DESIGN 2.5.0 §15).
             if row.repairID != nil { prepareRepairs(); MaskTools.shared.putDown() }
         case .pair: if let l = row.pairLayer { pick(l) }
@@ -87,6 +88,16 @@ extension OpenFrameSession {
             if let l = row.doubleLayer { pickLayer(l) }
             if case .exposure(let p) = row { LayersStage.shared.lastExposure[frameID] = p }
         }
+    }
+}
+
+extension OpenFrameSession {
+    func openWatermarkInspector() {
+        maskPick = nil
+        repairPick = nil
+        watermarkPick = shownMarks.last?.id
+        watermarkInspectorOpen = true
+        watermarkSelected = watermarkPick != nil
     }
 }
 

@@ -8,17 +8,16 @@
 
 import Foundation
 
-/// How export-only marks coexist with marks already saved on the photograph.
+/// Whether export writes the shared watermark set at all.
 enum ExportWatermarkApplyMode: String, Codable, CaseIterable, Hashable, Sendable, Identifiable {
-    case off, append, replace
+    case off, on
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .off: L("Off")
-        case .append: L("Add to original")
-        case .replace: L("Replace original")
+        case .on: L("On")
         }
     }
 }
@@ -210,6 +209,9 @@ enum ExportWatermarkDiagnostic: Equatable, Hashable, Sendable {
 /// The export page's value-semantic state. `snapshot()` is deliberately explicit at the batch boundary.
 struct ExportWatermarkPlan: Equatable, Hashable, Sendable {
     var mode: ExportWatermarkApplyMode = .off
+    /// True while the plan follows the watermark set saved with each picture.
+    /// A recipe or an explicit edit makes the plan own its set instead.
+    var usesOriginal = true
     var recipeID: WatermarkRecipe.ID?
     var recipeStatus: ExportWatermarkRecipeStatus? = nil
     var batchPlacements: [WatermarkPlacement] = []
@@ -236,10 +238,11 @@ struct ExportWatermarkPlan: Equatable, Hashable, Sendable {
     }
 
     func exportPlacements(for frameID: UUID) -> [WatermarkPlacement] {
-        guard mode != .off else { return [] }
+        guard mode == .on else { return [] }
         let placements: [WatermarkPlacement]
         switch overrides[frameID] ?? .followRecipe {
         case .followRecipe:
+            if usesOriginal { return [] }
             guard recipeStatus != .deleted, recipeStatus != .unreadable else { return [] }
             placements = batchPlacements
         case .custom(let custom): placements = custom
@@ -287,22 +290,39 @@ enum ExportWatermarkResolver {
                         availableMarks: Set<UUID>? = nil) -> ResolvedExportWatermarks {
         let originalFinished = WatermarkRules.finished(edit, isComposite: isComposite)
         let originalBase = WatermarkRules.base(edit, isComposite: isComposite)
-        guard let plan, plan.mode != .off else {
+        guard let plan else {
             return .init(sourcePolicy: .original, finishedMarks: originalFinished,
-                         allowsFullRenderCache: true, missingMarks: [], truncatedCount: 0)
+                         exportFinishedMarks: originalFinished, allowsFullRenderCache: true,
+                         missingMarks: [], truncatedCount: 0)
+        }
+        guard plan.mode == .on else {
+            return .init(sourcePolicy: .suppress, finishedMarks: [],
+                         allowsFullRenderCache: originalBase.isEmpty, missingMarks: [], truncatedCount: 0)
         }
 
-        let export = plan.exportPlacements(for: frameID)
+        let export: [WatermarkPlacement]
+        let usesOriginal: Bool
+        switch plan.overrides[frameID] ?? .followRecipe {
+        case .disabled:
+            return .init(sourcePolicy: .suppress, finishedMarks: [],
+                         allowsFullRenderCache: originalBase.isEmpty, missingMarks: [], truncatedCount: 0)
+        case .custom(let placements):
+            export = placements
+            usesOriginal = false
+        case .followRecipe:
+            if plan.usesOriginal {
+                export = originalFinished
+                usesOriginal = true
+            } else {
+                export = plan.exportPlacements(for: frameID)
+                usesOriginal = false
+            }
+        }
         let available: ([WatermarkPlacement], [UUID])
-        let original: ([WatermarkPlacement], [UUID])
         if let availableMarks {
-            let originalMissing = (originalFinished + originalBase).filter { !availableMarks.contains($0.mark) }.map(\.mark)
-            let originalUniqueMissing = Self.unique(originalMissing)
-            original = (originalFinished.filter { availableMarks.contains($0.mark) }, originalUniqueMissing)
             let missing = Self.unique(export.filter { !availableMarks.contains($0.mark) }.map(\.mark))
             available = (export.filter { availableMarks.contains($0.mark) }, missing)
         } else {
-            original = (originalFinished, [])
             available = (export, [])
         }
 
@@ -319,36 +339,18 @@ enum ExportWatermarkResolver {
             noAvailable = []
         }
 
-        switch plan.mode {
-        case .off:
-            return .init(sourcePolicy: .original, finishedMarks: originalFinished,
-                         allowsFullRenderCache: true, missingMarks: [], truncatedCount: 0)
-        case .append:
-            let joined = original.0 + available.0
-            let result = Array(joined.prefix(WatermarkGeometry.maxPerFrame))
-            let truncatedPlacements = Array(joined.dropFirst(result.count))
-            let missing = Self.unique(original.1 + available.1)
-            let truncated = max(0, joined.count - result.count)
-            let originalCount = min(original.0.count, result.count)
-            let limitedDiagnostics = truncated > 0 ? [ExportWatermarkDiagnostic.layerLimit(truncated)] : []
-            let diagnostics = recipeDiagnostics + noAvailable + missing.map { .missingMaterial($0) } + limitedDiagnostics
-            return .init(sourcePolicy: .original, finishedMarks: result,
-                         exportFinishedMarks: Array(result.dropFirst(originalCount)), allowsFullRenderCache: true,
-                         missingMarks: missing, truncatedCount: truncated,
-                         truncatedPlacements: truncatedPlacements,
-                         diagnostics: diagnostics)
-        case .replace:
-            let result = Array(available.0.prefix(WatermarkGeometry.maxPerFrame))
-            let truncatedPlacements = Array(available.0.dropFirst(result.count))
-            let truncated = max(0, available.0.count - result.count)
-            let limitedDiagnostics = truncated > 0 ? [ExportWatermarkDiagnostic.layerLimit(truncated)] : []
-            let diagnostics = recipeDiagnostics + noAvailable + available.1.map { .missingMaterial($0) } + limitedDiagnostics
-            return .init(sourcePolicy: .suppress, finishedMarks: result,
-                         exportFinishedMarks: result, allowsFullRenderCache: originalBase.isEmpty,
-                         missingMarks: available.1, truncatedCount: truncated,
-                         truncatedPlacements: truncatedPlacements,
-                         diagnostics: diagnostics)
-        }
+        let result = Array(available.0.prefix(WatermarkGeometry.maxPerFrame))
+        let truncatedPlacements = Array(available.0.dropFirst(result.count))
+        let truncated = max(0, available.0.count - result.count)
+        let limitedDiagnostics = truncated > 0 ? [ExportWatermarkDiagnostic.layerLimit(truncated)] : []
+        let diagnostics = recipeDiagnostics + noAvailable + available.1.map { .missingMaterial($0) } + limitedDiagnostics
+        return .init(sourcePolicy: usesOriginal ? .original : .suppress,
+                     finishedMarks: result,
+                     exportFinishedMarks: result,
+                     allowsFullRenderCache: usesOriginal || originalBase.isEmpty,
+                     missingMarks: available.1, truncatedCount: truncated,
+                     truncatedPlacements: truncatedPlacements,
+                     diagnostics: diagnostics)
     }
 
     private static func unique(_ ids: [UUID]) -> [UUID] {

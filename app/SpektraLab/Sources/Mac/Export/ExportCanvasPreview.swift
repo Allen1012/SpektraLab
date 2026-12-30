@@ -36,11 +36,12 @@ final class ExportCanvasPreviewState {
                     try await Task.sleep(for: .milliseconds(25))
                     if Task.isCancelled { return }
                 }
-                // The retained bitmap is the real final canvas with export-only marks removed. Original marks still
-                // follow append/replace through the same resolver; the live draft overlay below is never double-drawn.
+                // The retained bitmap is the real final canvas without watermark marks. The live overlay below draws
+                // the one effective watermark set, so the preview never double-draws original and export marks.
                 var backgroundPlan = watermarkPlan
                 backgroundPlan?.batchPlacements = []
                 backgroundPlan?.overrides = [:]
+                backgroundPlan?.usesOriginal = false
                 let result: (CGImage, ExportCanvasPlan?)? = try await exporter.withPreview(frameID, recipe: recipe, sheet: layout, watermarkPlan: backgroundPlan) { item in
                     guard let url = item.file else { throw PreviewFailure.notWritten }
                     let image = try await Task.detached(priority: .userInitiated) { try ExportCanvasPreviewBitmap.read(url) }.value

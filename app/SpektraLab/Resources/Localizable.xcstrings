@@ -5677,28 +5677,6 @@
         }
       }
     },
-    "Add to original" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像に追加"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "叠加原片"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "疊加原片"
-          }
-        }
-      }
-    },
     "Add {a mask's join}" : {
       "localizations" : {
         "ja" : {
@@ -15331,6 +15309,28 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "匯出配方預設浮水印"
+          }
+        }
+      }
+    },
+    "Export uses the selected watermark set." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "書き出しでは選択した透かしセットを使用します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导出使用所选水印集。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匯出使用所選浮水印集。"
           }
         }
       }
@@ -27589,28 +27589,6 @@
         }
       }
     },
-    "Original base and finished watermarks will be replaced." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像のベースと完成画像の透かしは置き換えられます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片底片和成片水印都将被替换。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片底片與成片浮水印都將被取代。"
-          }
-        }
-      }
-    },
     "Original missing" : {
       "localizations" : {
         "ja" : {
@@ -27699,134 +27677,24 @@
         }
       }
     },
-    "Original watermarks are exported unchanged." : {
+    "Original watermarks are not exported." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "元画像の透かしは変更せずに書き出します。"
+            "value" : "元画像の透かしは書き出されません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原片水印将保持不变并导出。"
+            "value" : "不导出原片水印。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "原片浮水印將保持不變並匯出。"
-          }
-        }
-      }
-    },
-    "Original watermarks are preserved under the export watermark." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像の透かしは書き出し透かしの下に保持されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片水印保留在导出水印下方。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片浮水印保留在匯出浮水印下方。"
-          }
-        }
-      }
-    },
-    "Original watermarks are still preserved" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像の透かしは引き続き保持されます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片水印仍会保留"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片浮水印仍會保留"
-          }
-        }
-      }
-    },
-    "Original watermarks are still preserved." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像の透かしは引き続き保持されます。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片水印仍会保留。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片浮水印仍會保留。"
-          }
-        }
-      }
-    },
-    "Original watermarks are suppressed. This picture will have no watermark." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像の透かしは抑制されます。この画像には透かしが入りません。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片水印已抑制，此图片将没有任何水印。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片浮水印已抑制，此圖片將沒有任何浮水印。"
-          }
-        }
-      }
-    },
-    "Original watermarks will be replaced" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像の透かしは置き換えられます"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片水印将被替换"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "原片浮水印將被取代"
+            "value" : "不匯出原片浮水印。"
           }
         }
       }
@@ -31985,28 +31853,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請在「畫幅」裡取代或移除。"
-          }
-        }
-      }
-    },
-    "Replace original" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "元画像を置き換え"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "替换原片"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "替換原片"
           }
         }
       }
@@ -40965,6 +40811,28 @@
         }
       }
     },
+    "This picture will have no watermark." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この写真には透かしを付けません。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "这张图片不会有任何水印。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "這張圖片不會有任何浮水印。"
+          }
+        }
+      }
+    },
     "This picture's history was written by a newer SpektraLab. It is kept as it is; Undo goes back over the edits made since it was opened." : {
       "localizations" : {
         "ja" : {
@@ -42835,6 +42703,50 @@
         }
       }
     },
+    "Uses the shared watermark set" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "共有透かしセットを使用"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用共享水印集"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用共享浮水印集"
+          }
+        }
+      }
+    },
+    "Uses the watermark set saved with this picture." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この写真に保存された透かしセットを使用します。"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用随这张图片保存的水印集。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用隨這張圖片儲存的浮水印集。"
+          }
+        }
+      }
+    },
     "User Collections" : {
       "localizations" : {
         "ja" : {
@@ -43407,46 +43319,24 @@
         }
       }
     },
-    "Watermark is off" : {
+    "Watermark is off. No watermark will be exported." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "透かしはオフです"
+            "value" : "透かしはオフです。透かしは一切書き出されません。"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "水印已关闭"
+            "value" : "水印已关闭，不会导出任何水印。"
           }
         },
         "zh-Hant" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "浮水印已關閉"
-          }
-        }
-      }
-    },
-    "Watermark is off. Choose Add to original or Replace original to configure a batch watermark." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "透かしはオフです。「元画像に追加」または「元画像を置換」を選択してバッチ透かしを設定してください。"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "水印已关闭。请选择“叠加原片”或“替换原片”来配置批次水印。"
-          }
-        },
-        "zh-Hant" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浮水印已關閉。請選擇「疊加原片」或「替換原片」來設定批次浮水印。"
+            "value" : "浮水印已關閉，不會匯出任何浮水印。"
           }
         }
       }

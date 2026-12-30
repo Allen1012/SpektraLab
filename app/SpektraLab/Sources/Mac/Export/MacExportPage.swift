@@ -232,7 +232,7 @@ private struct MacExportScreen: View {
     private var watermarkPlacements: [WatermarkPlacement] {
         let plan = watermarkPlan
         if watermarkEditTarget == .current, let frameID = shown?.id {
-            return plan.editingPlacements(for: frameID)
+            return plan.editingPlacements(for: frameID, original: shown?.filmedEdit.watermarks ?? [])
         }
         return plan.batchPlacements
     }
@@ -259,7 +259,8 @@ private struct MacExportScreen: View {
             states.append(["picture": picture.id, "frame": frameID.uuidString, "name": frame.stem,
                            "state": watermarkPlan.frameState(for: frameID).debugName,
                            "recipe": watermarkPlan.recipeID(for: frameID)?.uuidString ?? "",
-                           "placements": watermarkPlan.editingPlacements(for: frameID).map(placementJSON),
+                           "placements": watermarkPlan.editingPlacements(for: frameID,
+                                                                          original: frame.filmedEdit.watermarks).map(placementJSON),
                            "originalWatermarks": frame.edit.watermarks.map { $0.mark.uuidString },
                            "accessibility": gridAccessibilityLabel(picture)])
         }
@@ -287,18 +288,20 @@ private struct MacExportScreen: View {
 
     private func watermarkDebugAction(_ command: String) -> String? {
         func adjust(_ dx: Double, gesture: Bool) -> Bool {
-            guard let frameID = shown?.id, !watermarkPlan.editingPlacements(for: frameID).isEmpty else { return false }
+            guard let frameID = shown?.id,
+                  !watermarkPlan.editingPlacements(for: frameID, original: shown?.filmedEdit.watermarks ?? []).isEmpty
+            else { return false }
             watermarkEditTarget = .current
             if gesture { watermarkDraft.beginInteraction() }
             watermarkDraft.perform { plan in
-                plan.updateCustom(for: frameID) { placements in
+                plan.updateCustom(for: frameID, original: shown?.filmedEdit.watermarks ?? []) { placements in
                     placements[0].dx = gesture ? dx / 2 : dx
                     placements[0].stage = .full
                 }
             }
             if gesture {
                 watermarkDraft.perform { plan in
-                    plan.updateCustom(for: frameID) { $0[0].dx = dx }
+                    plan.updateCustom(for: frameID, original: shown?.filmedEdit.watermarks ?? []) { $0[0].dx = dx }
                 }
                 watermarkDraft.endInteraction()
             }
@@ -318,8 +321,7 @@ private struct MacExportScreen: View {
         case "target.current": watermarkEditTarget = .current; return command
         case "target.batch": watermarkEditTarget = .batch; return command
         case "mode.off": watermarkModeBinding.wrappedValue = .off; return command
-        case "mode.append": watermarkModeBinding.wrappedValue = .append; return command
-        case "mode.replace": watermarkModeBinding.wrappedValue = .replace; return command
+        case "mode.on", "mode.append", "mode.replace": watermarkModeBinding.wrappedValue = .on; return command
         case "associate.first":
             guard let first = model.watermarkRecipes.recipes.first else { return nil }
             setExportRecipeAssociation(first.id); return command
@@ -540,7 +542,7 @@ private struct MacExportScreen: View {
                 .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
                 .accessibilityIdentifier("export.watermark.mode")
             if watermarkMode == .off {
-                Note(L("Watermark is off. Choose Add to original or Replace original to configure a batch watermark."))
+                Note(L("Watermark is off. No watermark will be exported."))
                     .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
             } else {
                 if busy {
@@ -568,7 +570,9 @@ private struct MacExportScreen: View {
                     WatermarkInspectorPanel(scope: exportWatermarkInspectorScope, store: model.watermarks,
                                             recipeStore: model.watermarkRecipes, selectedRecipeID: watermarkRecipeIDBinding,
                                             importPNG: { Task { @MainActor in await importWatermarkPNGs() } },
-                                            importing: watermarkAdding, message: watermarkNotice)
+                                            importing: watermarkAdding,
+                                            manage: { WatermarkAddDisc.openSettings(model) },
+                                            message: watermarkNotice)
                 }
                 .padding(.horizontal, Theme.Metric.margin).padding(.top, 10)
             }
@@ -688,7 +692,7 @@ private struct MacExportScreen: View {
     private func draftPlacementChanged(_ id: UUID, _ placement: WatermarkPlacement) {
         guard let frameID = shown?.id, watermarkDraft.plan.frameState(for: frameID) != .disabled else { return }
         watermarkDraft.perform { plan in
-            plan.updateCustom(for: frameID) { placements in
+            plan.updateCustom(for: frameID, original: shown?.filmedEdit.watermarks ?? []) { placements in
                 guard let index = placements.firstIndex(where: { $0.id == id }) else { return }
                 var next = placement
                 next.stage = .full
@@ -772,7 +776,9 @@ private struct MacExportScreen: View {
                 watermarkNotice = L("This picture skips export watermarks. Restore following recipe before editing.")
                 return false
             }
-            watermarkDraft.perform { $0.updateCustom(for: frameID, update) }
+            watermarkDraft.perform {
+                $0.updateCustom(for: frameID, original: shown?.filmedEdit.watermarks ?? [], update)
+            }
         } else {
             watermarkDraft.perform { $0.updateBatch(update) }
         }
@@ -836,17 +842,14 @@ private struct MacExportScreen: View {
     private func originalWatermarkNote(_ frame: LibraryFrame?) -> String? {
         guard let frame, watermarkPlan.hasOriginalWatermarks(edit: frame.filmedEdit, isComposite: frame.isComposite) else { return nil }
         switch watermarkMode {
-        case .off: return L("Original watermarks are exported unchanged.")
-        case .append:
+        case .off: return L("Original watermarks are not exported.")
+        case .on:
             if watermarkDraft.plan.frameState(for: frame.id) == .disabled {
-                return L("Original watermarks are still preserved.")
+                return L("This picture will have no watermark.")
             }
-            return L("Original watermarks are preserved under the export watermark.")
-        case .replace:
-            if watermarkDraft.plan.frameState(for: frame.id) == .disabled {
-                return L("Original watermarks are suppressed. This picture will have no watermark.")
-            }
-            return L("Original base and finished watermarks will be replaced.")
+            return watermarkDraft.plan.usesOriginal
+                ? L("Uses the watermark set saved with this picture.")
+                : L("Export uses the selected watermark set.")
         }
     }
 
@@ -906,10 +909,11 @@ private struct MacExportScreen: View {
             plan.recipeID = id
             plan.recipeStatus = ExportWatermarkAssociation.status(of: id, in: model.watermarkRecipes)
             if case .available(let watermarkRecipe) = model.watermarkRecipes.availability(of: id) {
-                if plan.mode == .off { plan.mode = .append }
+                if plan.mode == .off { plan.mode = .on }
                 _ = plan.apply(watermarkRecipe, to: nil)
             } else {
                 plan.batchPlacements = []
+                plan.usesOriginal = true
             }
         }
         watermarkEditTarget = .batch

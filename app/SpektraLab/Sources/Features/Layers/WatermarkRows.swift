@@ -132,29 +132,18 @@ struct WatermarkAddDisc: View {
     @Environment(AppServices.self) private var model
 
     var body: some View {
-        let store = model.watermarks
         let refusal = WatermarkRules.refusal(isComposite: !session.takesWatermarks)
-        let full = !WatermarkGeometry.canAdd(to: session.edit.watermarks)
-        Menu {
-            if store.marks.isEmpty {
-                Text(L("No watermarks yet"))
-            } else {
-                if full { Text(L("A photo holds at most 4 watermarks.")) }
-                ForEach(store.marks) { mark in
-                    Button { session.addWatermark(mark) } label: { Text(mark.name) }
-                        .disabled(full)
-                }
-            }
-            Divider()
-            Button(L("Manage Watermarks…")) { Self.openSettings(model) }
+        Button {
+            session.openWatermarkInspector()
         } label: {
             Image(systemName: "signature").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondaryText)
                 .frame(width: LayerButton.height, height: LayerButton.height).background(Theme.card, in: Circle()).contentShape(Circle())
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .buttonStyle(PressStyle())
+        .fixedSize()
         .opacity(refusal == nil ? 1 : Theme.disabledOpacity)
         .disabled(refusal != nil)
-        .help(refusal ?? L("Add Watermark"))
+        .help(refusal ?? L("Watermark"))
         .accessibilityLabel(L("Add Watermark"))
         .accessibilityHint(refusal ?? "")
         .accessibilityIdentifier("layers.watermark.add")

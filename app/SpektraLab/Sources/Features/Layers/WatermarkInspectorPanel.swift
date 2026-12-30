@@ -11,6 +11,7 @@ struct WatermarkInspectorPanel: View {
     let store: WatermarkStore
     let importPNG: () -> Void
     let importing: Bool
+    let manage: (() -> Void)?
     let message: String?
     let stageNote: (WatermarkPlacement) -> String?
     let selectedRecipeID: Binding<WatermarkRecipe.ID?>
@@ -20,10 +21,10 @@ struct WatermarkInspectorPanel: View {
 
     init(scope: any WatermarkInspectorScope, store: WatermarkStore, recipeStore: WatermarkRecipeStore,
          selectedRecipeID: Binding<WatermarkRecipe.ID?>, importPNG: @escaping () -> Void,
-         importing: Bool = false, message: String? = nil,
+         importing: Bool = false, manage: (() -> Void)? = nil, message: String? = nil,
          stageNote: @escaping (WatermarkPlacement) -> String? = { _ in nil }) {
         self.scope = scope; self.store = store; self.importPNG = importPNG; self.importing = importing
-        self.message = message; self.stageNote = stageNote
+        self.manage = manage; self.message = message; self.stageNote = stageNote
         let initialRecipeID = selectedRecipeID.wrappedValue
         self.selectedRecipeID = selectedRecipeID
         _recipeEditor = State(initialValue: WatermarkRecipeEditor(store: recipeStore,
@@ -105,6 +106,13 @@ struct WatermarkInspectorPanel: View {
             .buttonStyle(PressStyle(scale: 1))
             .disabled(importing)
             .accessibilityIdentifier("watermark.inspector.import")
+            if let manage {
+                Button(action: manage) {
+                    Label(L("Manage Watermarks…"), systemImage: "slider.horizontal.3")
+                }
+                .buttonStyle(PressStyle(scale: 1))
+                .accessibilityIdentifier("watermark.inspector.manage")
+            }
             if !scope.canAdd { note(L("A photo holds at most 4 watermarks.")) }
             if let message { note(message) }
             if store.marks.isEmpty {

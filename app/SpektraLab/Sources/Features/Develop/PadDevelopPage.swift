@@ -449,8 +449,8 @@ extension DevelopWorkspace {
     private var watermarkKeysOn: Bool { watermarkPage != nil && session.watermarkSelected && columnShown }
 
     @ViewBuilder private func columnPanel(width: CGFloat, room: CGFloat) -> some View {
-        if let mark = watermarkPage {
-            WatermarkPage(session: session, placement: mark)
+        if session.watermarkInspectorOpen || watermarkPage != nil {
+            WatermarkPage(session: session, placement: watermarkPage)
         } else if let repair = repairPage {
             RepairPage(session: session, layer: repair, source: frame.originalSize)
         } else if let layer = maskPage {

@@ -6,7 +6,7 @@ enum ExportWatermarkAssociation {
                           availability: (UUID) -> WatermarkRecipeAvailability) -> ExportWatermarkPlan? {
         if let explicit { return explicit }
         guard let id = exportRecipe.watermarkRecipeID else { return nil }
-        var plan = ExportWatermarkPlan(mode: .append, recipeID: id)
+        var plan = ExportWatermarkPlan(mode: .on, recipeID: id)
         switch availability(id) {
         case .available(let recipe):
             _ = plan.apply(recipe, to: nil)

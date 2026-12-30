@@ -11,7 +11,7 @@
 //      notifyutil -p com.spektralab.mac.drive.export      # Export, for the selected frame
 //      notifyutil -p com.spektralab.mac.drive.export.strip  # the develop page's Export: the filmstrip's chosen frames
 //      notifyutil -p com.spektralab.mac.drive.export.go   # the Export page's Export, into <home>/Exported
-//      notifyutil -p com.spektralab.mac.drive.export.watermark.replace   # the Export page's watermark mode (.off, .append)
+//      notifyutil -p com.spektralab.mac.drive.export.watermark.on        # the Export page's watermark mode (.off/.on)
 //      notifyutil -p com.spektralab.mac.drive.export.watermark.recipe.first   # its first watermark recipe
 //      notifyutil -p com.spektralab.mac.drive.watermark.original.recipe.first   # the original-picture page's first recipe
 //      notifyutil -p com.spektralab.mac.drive.filmedge    # the selected frame: Film Edge and Date Back on
@@ -440,8 +440,7 @@ enum MacDriver {
         ]
         let watermarkSteps: [(String, @MainActor (AppServices) -> Void)] = [
             ("export.watermark.off", { _ in driveExportWatermark(.off) }),
-            ("export.watermark.append", { _ in driveExportWatermark(.append) }),
-            ("export.watermark.replace", { _ in driveExportWatermark(.replace) }),
+            ("export.watermark.on", { _ in driveExportWatermark(.on) }),
             ("export.watermark.recipe.first", { m in driveFirstExportWatermarkRecipe(m) }),
             ("watermark.original.recipe.first", { m in driveFirstOriginalWatermarkRecipe(m) }),
             ("export.watermark.current.adjust.first", { _ in driveExportWatermarkSession("current.adjust.first") }),
@@ -487,7 +486,7 @@ enum MacDriver {
 
     private static func driveFirstExportWatermarkRecipe(_ model: AppServices) {
         guard let recipe = model.watermarkRecipes.recipes.first else { return }
-        driveExportWatermark(.replace, recipe: recipe)
+        driveExportWatermark(.on, recipe: recipe)
     }
 
     private static func driveFirstOriginalWatermarkRecipe(_ model: AppServices) {
