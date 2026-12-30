@@ -128,6 +128,8 @@ final class ExportService {
     private(set) var batch: Batch?
     /// An agent's preview under way (`withPreview`): a service of its own, so the last export's result stays.
     private var preview: ExportService?
+    /// Whether the temporary service that renders an export-canvas preview is still unwinding after cancellation.
+    var isRenderingPreview: Bool { preview != nil }
     /// This service makes an agent's preview: the picture alone. None of the original's camera metadata, which holds
     /// where it was taken (an agent hands the JPEG to its model), and no HDR gain map (the preview is SDR).
     @ObservationIgnored private var picturesOnly = false
@@ -270,16 +272,18 @@ final class ExportService {
 
     // MARK: running
 
-    /// One frame rendered as an export renders it, read by `read`, and its file thrown away: `render_preview`
-    /// (`AgentExecutor`). `batch`, the person's last export, is not touched. Nil when an export is under way.
-    func withPreview<Result>(_ frameID: LibraryFrame.ID, recipe: ExportRecipe,
-                             read: (Item) throws -> Result) async rethrows -> Result? {
+    /// One frame rendered through the real export chain, read before its temporary file is discarded.
+    /// The asynchronous reader may downsample the file off the main actor while the file remains owned by this service.
+    func withPreview<Result>(_ frameID: LibraryFrame.ID, recipe: ExportRecipe, sheet layout: PrintLayout? = nil,
+                             watermarkPlan: ExportWatermarkPlan? = nil,
+                             read: (Item) async throws -> Result) async rethrows -> Result? {
         guard !isExporting else { return nil }
         let service = ExportService(library: library, scheduler: scheduler, darkroom: darkroom)
         service.film = film
         service.finishedLayers = finishedLayers
         service.cropIsFrame = cropIsFrame
         service.variantNumber = variantNumber
+        service.availableWatermarkMarks = availableWatermarkMarks
         service.picturesOnly = true
         preview = service
         defer {
@@ -287,9 +291,15 @@ final class ExportService {
             service.clear()
             preview = nil
         }
-        service.start([frameID], recipe: recipe)
+        service.start([frameID], recipe: recipe, sheet: layout, watermarkPlan: watermarkPlan)
         await service.worker?.value
-        return try service.batch?.items.first.map(read)
+        guard let item = service.batch?.items.first else { return nil }
+        return try await read(item)
+    }
+
+    /// Cancels only an asynchronous export preview; a person's export batch remains untouched.
+    func cancelPreview() {
+        preview?.stop()
     }
 
     /// `layout` lays each picture on a sheet of its own (Print Layout); nil writes the picture alone, as before 2.5.0.
@@ -471,7 +481,8 @@ final class ExportService {
                                         layers: frame.edit.editPassActs ? finishedLayers(frame) : nil,
                                         printCrop: made.plan.printCrop, gainMap: hdr.map, slideHeadroom: slideHeadroom,
                                         hdrLayout: recipe.hdrLayoutInEffect, ppi: sheet?.plan.ppi ?? made.plan.resolution?.ppi,
-                                        sheet: sheet?.plan, watermarkResolution: watermarkResolution)
+                                        sheet: sheet?.plan, watermarkResolution: watermarkResolution,
+                                        canvasPlan: ExportCanvasPlan(plan: made.plan, sheet: sheet?.plan, hasHDRGainMap: hdr.map))
                 darkroom.prepareExport(job, frame: frame, source: source, isRAW: made.isRAW, plan: made.plan, order: order)
             }
             jobs[job.id] = item.id

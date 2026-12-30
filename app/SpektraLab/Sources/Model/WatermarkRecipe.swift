@@ -137,7 +137,7 @@ enum ExportWatermarkOverride: Equatable, Hashable, Sendable {
 }
 
 /// The export page's value-semantic state. `snapshot()` is deliberately explicit at the batch boundary.
-struct ExportWatermarkPlan: Equatable, Sendable {
+struct ExportWatermarkPlan: Equatable, Hashable, Sendable {
     var mode: ExportWatermarkApplyMode = .off
     var recipeID: WatermarkRecipe.ID?
     var batchPlacements: [WatermarkPlacement] = []

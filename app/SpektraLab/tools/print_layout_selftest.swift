@@ -715,6 +715,28 @@ func measureOne(_ format: ExportRecipe.Format, ppi: Int, scratch: URL) {
     try? FileManager.default.removeItem(at: url)
 }
 
+func canvasPlanChecks(_ c: inout Checker) {
+    var crop = Geometry.default
+    crop.crop = CropRect(x: 0.1, y: 0.2, width: 0.7, height: 0.6)
+    var export = ExportPlan(decodeLongEdge: nil, decoded: PixelSize(width: 6000, height: 4000), cut: nil,
+                            frame: PixelSize(width: 6000, height: 4000), engineCanvas: PixelSize(width: 6000, height: 4000),
+                            output: PixelSize(width: 4200, height: 2400))
+    export.turnsAfter = 1
+    export.printCrop = crop
+    let file = ExportCanvasPlan(plan: export, hasHDRGainMap: true)
+    c.expect(file.photo == export.output && file.canvas == export.output && file.photoRect == nil
+             && file.turnsAfter == 1 && file.printCrop == crop && file.hasHDRGainMap,
+             "a file preview carries the exact export output, turn, finished crop and HDR boundary")
+
+    var layout = PrintLayout(paper: .a4)
+    layout.orientation = .landscape
+    let sheet = PrintSheetPlan.make(layout, picture: export.output, limitMegapixels: 120)
+    let printed = ExportCanvasPlan(plan: export, sheet: sheet, hasHDRGainMap: false)
+    c.expect(printed.photo == export.output && printed.canvas == sheet.sheet && printed.photoRect == sheet.picture
+             && printed.turnsAfter == export.turnsAfter && printed.printCrop == crop,
+             "a print-layout preview shares the export photograph and places it only in the writer's picture rectangle")
+}
+
 @main
 struct PrintLayoutSelfTest {
     @MainActor
@@ -763,6 +785,7 @@ struct PrintLayoutSelfTest {
         }
         var c = Checker()
         planChecks(&c, PlanRules())
+        canvasPlanChecks(&c)
         sheetChecks(&c, SheetRules(), scratch: scratch.appendingPathComponent("sheets", isDirectory: true))
         storeChecks(&c, scratch: scratch.appendingPathComponent("store", isDirectory: true))
         fieldChecks(&c)

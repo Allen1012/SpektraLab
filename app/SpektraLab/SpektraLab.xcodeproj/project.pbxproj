@@ -112,6 +112,7 @@
 		116747E86D4AD7A6E8315702 /* HDRGrainGain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HDRGrainGain.swift; sourceTree = "<group>"; };
 		118EBCE8C1BD9A1EF7D22272 /* DIView-Cineon-to-ProPhoto.cube */ = {isa = PBXFileReference; lastKnownFileType = text; name = "DIView-Cineon-to-ProPhoto.cube"; path = "Resources/DIView-Cineon-to-ProPhoto.cube"; sourceTree = "<group>"; };
 		1199CF6ED911E7A14BDB4757 /* InputFeedbackRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFeedbackRules.swift; sourceTree = "<group>"; };
+		11B73872847852327FB2F907 /* ExportCanvasPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportCanvasPlan.swift; sourceTree = "<group>"; };
 		11C9FB5EC9AAB19BD04C060B /* AppBackground.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F5870DAC8F30B1E1E3E2B59 /* AppBackground.swift */; };
 		11F06B4A285A40D2CCF27137 /* MacImportDropCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacImportDropCheck.swift; sourceTree = "<group>"; };
 		1206A3F92213CD72DB8E45D3 /* InfoPlist.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 0E7D91F9A1D32253D2CC9652 /* InfoPlist.xcstrings */; };
@@ -416,6 +417,7 @@
 		43E84A02E7DA493A8BA0E80D /* Geometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Geometry.swift; sourceTree = "<group>"; };
 		4492CEFB9E17CBE1A0A7756C /* StripProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StripProbe.swift; sourceTree = "<group>"; };
 		44A8DCAED3D81B20BAEAAC43 /* LibRawVerdicts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibRawVerdicts.swift; sourceTree = "<group>"; };
+		44CCF71FA4CDBD0B6C397BE9 /* ExportCanvasPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEB333232929381923A13B6E /* ExportCanvasPreview.swift */; };
 		44D5D1E6C5949563F8A371FA /* ColourPads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColourPads.swift; sourceTree = "<group>"; };
 		44F53DF9FD982ECF0C81122E /* MacScrollZoom.swift in Sources */ = {isa = PBXBuildFile; fileRef = 260942587A06E41C0BCDEAE9 /* MacScrollZoom.swift */; };
 		44F712D885D71CA13A9BFEF7 /* DesignGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6F388FDC24A33E67153771D /* DesignGallery.swift */; };
@@ -614,6 +616,7 @@
 		57E6BB68B29F073A6086A189 /* LightTableFrames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LightTableFrames.swift; sourceTree = "<group>"; };
 		581187CAA658BDF51A7C3959 /* MaskBaker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaskBaker.swift; sourceTree = "<group>"; };
 		5846BFA5FC3D9E00BB5194AE /* MacMaskToolsCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = F397A0E7F5C7BA94805F007F /* MacMaskToolsCheck.swift */; };
+		588DE4EF0C460C948B043D5D /* ExportCanvasPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11B73872847852327FB2F907 /* ExportCanvasPlan.swift */; };
 		5899CD471BA6156875091453 /* MacImportCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18CA00C33D1E68E05087E8CD /* MacImportCheck.swift */; };
 		591BE3F6BE1A673B8A8042C0 /* MacRelinkPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRelinkPlan.swift; sourceTree = "<group>"; };
 		593EA219AF3B7E8313AB7258 /* MacHDRChoiceCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacHDRChoiceCheck.swift; sourceTree = "<group>"; };
@@ -693,6 +696,7 @@
 				AFD4903E1751F009A38505C7 /* EngineHost.swift */,
 				EF27D11C48AAABAE083031E3 /* EngineRouter.swift */,
 				0F0B6802D9A0D03D85326EB9 /* EngineWire.swift */,
+				588DE4EF0C460C948B043D5D /* ExportCanvasPlan.swift */,
 				96C78593D0DD91BA3F3376A4 /* ExportEstimate.swift */,
 				66394C2DA8FB170937955AFF /* ExportPlan.swift */,
 				985ADFC810E50E49E059720E /* ExportWriter.swift */,
@@ -898,6 +902,7 @@
 				B0B1B790923F0A061B6BD367 /* MacEditPresetsCheck.swift */,
 				70C60DF87ABB082D2CB2D9D3 /* MacFilmOffCheck.swift */,
 				E030342633683D71D0C5430A /* MacLUTCheck.swift */,
+				44CCF71FA4CDBD0B6C397BE9 /* ExportCanvasPreview.swift */,
 				3FD36877CC6E4E769A977BE9 /* MacExportCheck.swift */,
 				B5F77A7E86A66AAFFCDE7B16 /* MacExportHDRCheck.swift */,
 				48358155B913CE5C93A04BD8 /* MacExportPage.swift */,
@@ -1488,6 +1493,7 @@
 		9573AB442387013C4C635C94 /* Export */ = {
 			isa = PBXGroup;
 			children = (
+				FEB333232929381923A13B6E /* ExportCanvasPreview.swift */,
 				69991894737BCB987E8B2AD3 /* MacExportCheck.swift */,
 				B3D54DFB0F3A009780734FA1 /* MacExportHDRCheck.swift */,
 				4131D600B94F92B01867A854 /* MacExportPage.swift */,
@@ -2134,6 +2140,7 @@
 				647673B7C552B631CD8AC9E1 /* EngineHost.swift */,
 				399E3BC5426C1DE8E5B5C9CF /* EngineRouter.swift */,
 				4DB68A365FFCDB05278C2DE7 /* EngineWire.swift */,
+				11B73872847852327FB2F907 /* ExportCanvasPlan.swift */,
 				D8210D00B93242389C0728A6 /* ExportEstimate.swift */,
 				830B2710B4076FBC2AB5B287 /* ExportPlan.swift */,
 				2CD11C356A2ED4B240AC7231 /* ExportWriter.swift */,
@@ -2514,6 +2521,7 @@
 			path = Frame;
 			sourceTree = "<group>";
 		};
+		FEB333232929381923A13B6E /* ExportCanvasPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportCanvasPreview.swift; sourceTree = "<group>"; };
 		FEDFD6FAA0F0D54758A54DC8 /* MacGestureCompat.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacGestureCompat.swift; sourceTree = "<group>"; };
 		FF5305339CCEFF4ABAF2DD20 /* HDRGainMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ED3ECE6B57107D7DC4D6F8F /* HDRGainMap.swift */; };
 		FFDC15B522312E2A884C4AD2 /* CubeLUT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CubeLUT.swift; sourceTree = "<group>"; };

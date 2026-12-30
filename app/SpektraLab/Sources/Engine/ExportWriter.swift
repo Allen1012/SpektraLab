@@ -80,6 +80,8 @@ struct ExportOrder: Equatable, Sendable {
     var sheet: PrintSheetPlan? = nil
     /// The one frozen answer for export-only watermarks. Nil preserves the exact pre-feature path.
     var watermarkResolution: ResolvedExportWatermarks? = nil
+    /// The final photo or sheet canvas. It is shared with the asynchronous export preview.
+    var canvasPlan: ExportCanvasPlan? = nil
 }
 
 /// What became of an export job's file.

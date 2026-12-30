@@ -764,15 +764,13 @@ private struct MacExportScreen: View {
         .environment(\.gamutProof, CanvasGamut((recipe ?? opening).colour))
     }
 
-    /// The picture in front: the library's viewer (File), or its sheet (Print Layout), drawn from the sheet's one plan.
+    /// The actual file path's downsampled preview. It is deliberately not BrowserViewerSplit or
+    /// MacPrintSheetPreview: both are develop surfaces and cannot stand in for the export canvas.
     @ViewBuilder private var viewer: some View {
-        if mode == .printLayout {
-            MacPrintSheetPreview(plan: sheetPlan, frame: shown.map { MacShownFrame.of($0, model: model, pending: true) },
-                                 live: shown.flatMap { MacShownFrame.live($0, model: model) }, guides: $guides)
-        } else {
-            BrowserViewerSplit(image: focus.flatMap { pictures.indices.contains($0) ? pictures[$0].image : nil }, open: { _ in },
-                               retry: { retry($0) })
-        }
+        let exportRecipe = mode == .printLayout ? (recipe ?? opening).forSheet : (recipe ?? opening)
+        ExportCanvasPreview(frameID: shown?.id, recipe: exportRecipe,
+                            layout: mode == .printLayout ? currentLayout : nil,
+                            watermarkPlan: watermarkPlan)
     }
 
     /// The switch, the count, the cells' size: the library's header, for the batch.
