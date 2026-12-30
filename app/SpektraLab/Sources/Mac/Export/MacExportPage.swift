@@ -218,6 +218,7 @@ private struct MacExportScreen: View {
     @State private var watermarkAdding = false
     @State private var watermarkRefusal: (name: String, refusal: WatermarkRefusal)?
     @State private var watermarkNotice: String?
+    @State private var watermarkDefaultsApplied = false
 
     private var run: MacExportRun { .shared }
 
@@ -228,6 +229,12 @@ private struct MacExportScreen: View {
     }
     private var frames: [LibraryFrame] { pictures.compactMap { $0.frameID.flatMap { library.frame($0) } } }
     private var pictureIDs: Set<MacImage.ID> { Set(pictures.map(\.image.id)) }
+    private var hasOriginalWatermarks: Bool {
+        frames.contains { frame in
+            !WatermarkRules.finished(frame.filmedEdit, isComposite: frame.isComposite).isEmpty
+                || !WatermarkRules.base(frame.filmedEdit, isComposite: frame.isComposite).isEmpty
+        }
+    }
     private var watermarkMode: ExportWatermarkApplyMode { watermarkDraft.plan.mode }
     private var watermarkPlacements: [WatermarkPlacement] {
         let plan = watermarkPlan
@@ -376,6 +383,13 @@ private struct MacExportScreen: View {
                 let initial = opening
                 recipe = initial
                 applyExportRecipeAssociation(initial)
+            }
+            if !watermarkDefaultsApplied {
+                watermarkDefaultsApplied = true
+                if hasOriginalWatermarks, watermarkDraft.plan.mode == .off {
+                    watermarkDraft.perform { $0.mode = .on }
+                    watermarkDraft.clearHistory()
+                }
             }
             #if DEBUG
             // `--export-check`: the check presses this page's own Export, with its recipe and folder.
