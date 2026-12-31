@@ -144,6 +144,9 @@ final class MacExportRun {
     private(set) var companion: ExportRecipe?
     @ObservationIgnored private var expectedEdits: [LibraryFrame.ID: ExportEditSnapshot] = [:]
     @ObservationIgnored private var watermarkPlan: ExportWatermarkPlan?
+    @ObservationIgnored private var frozenWatermarkPlan: ExportWatermarkPlan?
+    @ObservationIgnored private var frozenWatermarkPixels: WatermarkPixelSnapshot?
+    @ObservationIgnored private var watermarkFreezeCaptured = false
     private var pending: [Int] = []
 
     func specification(for line: Line) -> ExportRecipe? {
@@ -169,6 +172,9 @@ final class MacExportRun {
         companion = second
         expectedEdits = exporter.edits(for: frames)
         self.watermarkPlan = watermarkPlan
+        frozenWatermarkPlan = nil
+        frozenWatermarkPixels = nil
+        watermarkFreezeCaptured = false
         self.folder = folder
         self.pictureIDs = pictureIDs
         layout = nil
@@ -221,7 +227,8 @@ final class MacExportRun {
             let slots = pending.filter { lines[$0].second == lines[first].second }
             pending.removeAll { lines[$0].second == lines[first].second }
             let frames = slots.compactMap { lines[$0].frameID }
-            exporter.start(frames, recipe: spec, watermarkPlan: watermarkPlan, expectedEdits: expectedEdits)
+            exporter.start(frames, recipe: spec, watermarkPlan: frozenWatermarkPlan ?? watermarkPlan,
+                           watermarkPixels: frozenWatermarkPixels, expectedEdits: expectedEdits)
             // Missing frames are omitted by the service. Never shift the next file into their slot.
             let available = Set(exporter.batch?.items.map(\.id) ?? [])
             let live = slots.filter { i in
@@ -261,6 +268,9 @@ final class MacExportRun {
         companion = nil
         expectedEdits = [:]
         self.watermarkPlan = watermarkPlan
+        frozenWatermarkPlan = nil
+        frozenWatermarkPixels = nil
+        watermarkFreezeCaptured = false
         self.layout = layout
         self.folder = recipe.destination == .files ? folder : nil
         shareFiles = []
@@ -302,6 +312,9 @@ final class MacExportRun {
         companion = nil
         expectedEdits = [:]
         watermarkPlan = nil
+        frozenWatermarkPlan = nil
+        frozenWatermarkPixels = nil
+        watermarkFreezeCaptured = false
         layout = nil
         folder = nil
         shareFiles = []
@@ -385,6 +398,11 @@ final class MacExportRun {
         }
         if !pending.isEmpty {
             if !stopping, !Task.isCancelled, exporter.batch?.folder == token {
+                if companion != nil, !watermarkFreezeCaptured, let batch = exporter.batch {
+                    frozenWatermarkPlan = batch.watermarkPlan
+                    frozenWatermarkPixels = batch.watermarkPixels as? WatermarkPixelSnapshot
+                    watermarkFreezeCaptured = true
+                }
                 exporter.clear()
                 advance(exporter)
                 return

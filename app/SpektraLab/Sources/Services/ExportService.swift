@@ -199,6 +199,7 @@ final class ExportService {
     @ObservationIgnored var watermarkSnapshot: (Set<UUID>) -> WatermarkPixelSnapshot? = { _ in nil }
     @ObservationIgnored var watermarkName: (UUID) -> String? = { _ in nil }
     @ObservationIgnored var watermarkRecipeAvailability: (UUID) -> WatermarkRecipeAvailability = { _ in .deleted }
+    @ObservationIgnored private var previewBaseOnly = false
 
     /// A frame's number among its image's variants (PRD-G §3), for its file's name (`Naming.Context.variant`). Set by
     /// the app's model: the library knows it, a frame does not.
@@ -312,7 +313,7 @@ final class ExportService {
             service.clear()
             if preview === service { preview = nil }
         }
-        service.start([frameID], recipe: recipe, sheet: layout, watermarkPlan: watermarkPlan)
+        service.start([frameID], recipe: recipe, sheet: layout, watermarkPlan: watermarkPlan, previewBaseOnly: true)
         await service.worker?.value
         guard !Task.isCancelled, let item = service.batch?.items.first, item.state == .done else { return nil }
         return try await read(item)
@@ -327,7 +328,9 @@ final class ExportService {
     /// `watermarkPlan` is copied now, before the asynchronous worker can see later page edits.
     func start(_ frameIDs: [LibraryFrame.ID], recipe: ExportRecipe, sheet layout: PrintLayout? = nil,
                watermarkPlan: ExportWatermarkPlan? = nil,
-               expectedEdits: [LibraryFrame.ID: ExportEditSnapshot] = [:]) {
+               watermarkPixels: WatermarkPixelSnapshot? = nil,
+               expectedEdits: [LibraryFrame.ID: ExportEditSnapshot] = [:],
+               previewBaseOnly: Bool = false) {
         // A print size with neither measure makes nothing (the Size page says why): refused here too. A sheet's picture
         // is sized by the sheet, so the recipe's own size is not asked.
         guard !frameIDs.isEmpty, layout != nil || !recipe.isRefused else { return }
@@ -353,7 +356,7 @@ final class ExportService {
                 if case .custom(let placements) = override { neededWatermarkIDs.formUnion(placements.map(\.mark)) }
             }
         }
-        let pixelSnapshot = watermarkSnapshot(neededWatermarkIDs)
+        let pixelSnapshot = watermarkPixels ?? watermarkSnapshot(neededWatermarkIDs)
         let availableMarks = pixelSnapshot?.availableIDs ?? availableWatermarkMarks()
         let frozenPlan = watermarkPlan?.snapshot(availableMarks: availableMarks)
         if let frozenPlan {
@@ -368,6 +371,7 @@ final class ExportService {
         let folder = wroteFiles ? Self.scratchRoot.appendingPathComponent("\(getpid())-\(UUID().uuidString)", isDirectory: true) : nil
         batch = Batch(recipe: recipe, items: items, layout: layout?.held, watermarkPlan: frozenPlan,
                       watermarkPixels: pixelSnapshot, folder: folder)
+        self.previewBaseOnly = previewBaseOnly
         worker = Task { [weak self] in await self?.run(expectedEdits: expectedEdits) }
     }
 
@@ -561,9 +565,13 @@ final class ExportService {
                     setWithoutLUT(i, ref.name)
                 }
                 // Every export bakes Edit's Light, Curve and Colour (design/v5 §3.5): the frame's layer as it stands.
-                let watermarkResolution = ExportWatermarkResolver.resolve(plan: watermarkPlan, frameID: frame.id,
+                var watermarkResolution = ExportWatermarkResolver.resolve(plan: watermarkPlan, frameID: frame.id,
                                                                            edit: frame.filmedEdit, isComposite: frame.isComposite,
                                                                            availableMarks: watermarkPlan?.availableMarkIDs)
+                if previewBaseOnly {
+                    watermarkResolution.finishedMarks = []
+                    watermarkResolution.exportFinishedMarks = []
+                }
                 let order = ExportOrder(format: recipe.format, colour: recipe.colour, quality: recipe.quality,
                                         url: folder.appendingPathComponent(item.fileName), metadataFrom: picturesOnly ? nil : source,
                                         adjustments: adjustments,

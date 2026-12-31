@@ -36,12 +36,9 @@ final class ExportCanvasPreviewState {
                     try await Task.sleep(for: .milliseconds(25))
                     if Task.isCancelled { return }
                 }
-                // The retained bitmap is the real final canvas without watermark marks. The live overlay below draws
-                // the one effective watermark set, so the preview never double-draws original and export marks.
-                var backgroundPlan = watermarkPlan
-                backgroundPlan?.batchPlacements = []
-                backgroundPlan?.overrides = [:]
-                backgroundPlan?.usesOriginal = false
+                // The retained bitmap carries the developed 底片 marks through the real film chain. The live overlay draws only
+                // the 成片 marks, so a gesture remains responsive without losing the base marks or drawing them twice.
+                let backgroundPlan = watermarkPlan
                 let result: (CGImage, ExportCanvasPlan?)? = try await exporter.withPreview(frameID, recipe: recipe, sheet: layout, watermarkPlan: backgroundPlan) { item in
                     guard let url = item.file else { throw PreviewFailure.notWritten }
                     let image = try await Task.detached(priority: .userInitiated) { try ExportCanvasPreviewBitmap.read(url) }.value
