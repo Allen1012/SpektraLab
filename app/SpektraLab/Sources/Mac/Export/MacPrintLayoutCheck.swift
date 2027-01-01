@@ -212,7 +212,7 @@ enum MacPrintLayoutCheck {
     static func drawnSheet() -> Drawn? {
         guard let page = MacExportPreviewCheck.drawnPage() else { return nil }
         let width = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first?.bounds.width }.first ?? 0
-        let rect = MacPrintSheetPreview.sheetRect
+        let rect = ExportCanvasPreview.sheetRect
         guard rect.width > 8, width > 0 else { return nil }
         let s = CGFloat(page.width) / width
         let whole = rect.applying(CGAffineTransform(scaleX: s, y: s))
@@ -298,8 +298,8 @@ enum MacPrintLayoutCheck {
         guard let hooks else { r.check(false, "\(step): the page's hooks"); return nil }
         hooks.mode(.printLayout)
         hooks.layout(layout)
-        MacPrintSheetPreview.sheetRect = .zero
-        _ = await MacHistoryCheck.until(10, every: 50) { MacPrintSheetPreview.sheetRect.width > 8 && MacPrintSheetPreview.drawn == hooks.state().plan }
+        ExportCanvasPreview.sheetRect = .zero
+        _ = await MacHistoryCheck.until(10, every: 50) { ExportCanvasPreview.sheetRect.width > 8 && ExportCanvasPreview.drawnGuidePlan == hooks.state().plan }
         await MacMasksCheck.pause(1.2)
         return hooks.state()
     }
@@ -367,7 +367,7 @@ enum MacPrintLayoutCheck {
         guard let sa = await lay(la, r, "A"), let pa = sa.plan else { r.check(false, "A: the sheet is planned"); return }
         let frameA = model.library.frame(a)!
         let exporterPlan = model.exporter.sheet(frameA, tiff, layout: la).plan
-        r.check(MacPrintSheetPreview.drawn == pa && pa == exporterPlan, "A: the preview draws the exporter's own plan")
+        r.check(ExportCanvasPreview.drawnGuidePlan == pa && pa == exporterPlan, "A: the preview draws the exporter's own plan")
         r.check(sa.title == L("Export Sheet") && sa.canStart, "A: the button is \"\(sa.title)\" and can be pressed")
         r.note("A: the plan", ["sheet": pa.sheet.text, "cell": "\(pa.cell)", "picture": "\(pa.picture)", "line": pa.pictureLine, "paper": pa.paperLine])
         if let page = MacExportPreviewCheck.drawnPage() { MacExportPreviewCheck.write(page, out.appending(path: "A-page.png")) }
@@ -435,8 +435,8 @@ enum MacPrintLayoutCheck {
             // its paper line cut to "4…"): at least `sheetRoom`, or all the grid at its least width leaves (a window too
             // narrow for both at 120 %).
             let least = MacMetric.pt(MacExportPage.sheetRoom) - 1
-            r.check(MacPrintSheetPreview.roomWidth >= least || gridAtItsLeast,
-                    "E: the sheet beside the grid has room for its lines (\(Int(MacPrintSheetPreview.roomWidth)) pt, at least \(Int(least)); grid at its least: \(gridAtItsLeast))")
+            r.check(ExportCanvasPreview.roomWidth >= least || gridAtItsLeast,
+                    "E: the sheet beside the grid has room for its lines (\(Int(ExportCanvasPreview.roomWidth)) pt, at least \(Int(least)); grid at its least: \(gridAtItsLeast))")
             if let page = MacExportPreviewCheck.drawnPage() { MacExportPreviewCheck.write(page, out.appending(path: "E-batch-page.png")) }
         }
         let folderE = home.appending(path: "Sheets-E")

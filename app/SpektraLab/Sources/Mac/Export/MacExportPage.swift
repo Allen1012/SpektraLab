@@ -1545,32 +1545,28 @@ private struct MacExportScreen: View {
         .environment(\.gamutProof, CanvasGamut((recipe ?? opening).colour))
     }
 
-    /// File reads the actual temporary export file; Print Layout draws the sheet plan and its preview-only guides.
+    /// Both File and Print Layout read the real temporary export file. Print Layout adds only plan-derived guides.
     @ViewBuilder private var viewer: some View {
-        if mode == .printLayout {
-            MacPrintSheetPreview(plan: sheetPlan,
-                                 frame: shown.map { MacShownFrame.of($0, model: model, pending: true) },
-                                 live: shown.flatMap { MacShownFrame.live($0, model: model) },
-                                 guides: $guides)
-        } else {
-            let exportRecipe = recipe ?? opening
-            let frameID = shown?.id
-            let state = frameID.map { watermarkDraft.plan.frameState(for: $0) }
-            let resolved: ResolvedExportWatermarks? = shown.map { frame in
-                ExportWatermarkResolver.resolve(plan: watermarkPlan, frameID: frame.id, edit: frame.filmedEdit,
-                                                isComposite: frame.isComposite,
-                                                availableMarks: Set(model.watermarks.marks.map(\.id)))
-            }
-            ExportCanvasPreview(frameID: shown?.id, recipe: exportRecipe,
-                                layout: nil,
-                                refreshID: previewRefreshID, watermarkPlan: watermarkPlan,
-                                overlayPlacements: resolved?.exportFinishedMarks ?? [],
-                                interactive: !busy && watermarkMode != .off && state != .disabled && frameID != nil,
-                                selectedPlacement: $selectedWatermarkPlacementID,
-                                selectionVisible: $watermarkSelectionVisible,
-                                draftChanged: draftPlacementChanged,
-                                interactionChanged: canvasInteractionChanged)
+        let exportRecipe = mode == .printLayout ? (recipe ?? opening).forSheet : (recipe ?? opening)
+        let exportLayout = mode == .printLayout ? currentLayout : nil
+        let frameID = shown?.id
+        let state = frameID.map { watermarkDraft.plan.frameState(for: $0) }
+        let resolved: ResolvedExportWatermarks? = shown.map { frame in
+            ExportWatermarkResolver.resolve(plan: watermarkPlan, frameID: frame.id, edit: frame.filmedEdit,
+                                            isComposite: frame.isComposite,
+                                            availableMarks: Set(model.watermarks.marks.map(\.id)))
         }
+        ExportCanvasPreview(frameID: frameID, recipe: exportRecipe,
+                            layout: exportLayout,
+                            refreshID: previewRefreshID, watermarkPlan: watermarkPlan,
+                            overlayPlacements: resolved?.exportFinishedMarks ?? [],
+                            guidePlan: mode == .printLayout ? sheetPlan : nil,
+                            guidesVisible: mode == .printLayout && guides,
+                            interactive: !busy && watermarkMode != .off && state != .disabled && frameID != nil,
+                            selectedPlacement: $selectedWatermarkPlacementID,
+                            selectionVisible: $watermarkSelectionVisible,
+                            draftChanged: draftPlacementChanged,
+                            interactionChanged: canvasInteractionChanged)
     }
 
     /// The switch, the count, the cells' size: the library's header, for the batch.

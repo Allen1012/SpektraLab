@@ -751,6 +751,59 @@ func canvasPlanChecks(_ c: inout Checker) {
              "a print-layout watermark overlay scales the writer's photo rectangle without a second image offset")
 }
 
+func printWatermarkPreviewChecks(_ c: inout Checker) {
+    let frameID = UUID(), originalMark = UUID(), batchMark = UUID()
+    var originalFull = WatermarkPlacement(mark: originalMark, stage: .full, anchor: .br, dx: 0.18, dy: 0.14, size: 0.20, rotation: 0.31)
+    originalFull.fill = "#FFFFFF"
+    let originalBase = WatermarkPlacement(mark: originalMark, stage: .base, anchor: .tl, dx: 0.20, dy: 0.18, size: 0.16)
+    var edit = FrameEdit()
+    edit.watermarks = [originalBase, originalFull]
+
+    var crop = Geometry.default
+    crop.crop = CropRect(x: 0.12, y: 0.15, width: 0.72, height: 0.64)
+    var export = ExportPlan(decodeLongEdge: nil, decoded: PixelSize(width: 6000, height: 4000), cut: nil,
+                            frame: PixelSize(width: 6000, height: 4000), engineCanvas: PixelSize(width: 6000, height: 4000),
+                            output: PixelSize(width: 4300, height: 2500))
+    export.turnsAfter = 3
+    export.printCrop = crop
+    var layout = PrintLayout(paper: .a4)
+    layout.orientation = .landscape
+    let sheet = PrintSheetPlan.make(layout, picture: export.output, limitMegapixels: limit)
+    let canvas = ExportCanvasPlan(plan: export, sheet: sheet, hasHDRGainMap: false)
+
+    let off = ExportWatermarkResolver.resolve(plan: .init(), frameID: frameID, edit: edit, isComposite: false,
+                                              availableMarks: [originalMark, batchMark])
+    c.expect(off.sourcePolicy == .suppress && off.finishedMarks.isEmpty && off.exportFinishedMarks.isEmpty,
+             "a Print Layout watermark-off plan suppresses both original base and finished marks for preview and file")
+
+    var follows = ExportWatermarkPlan()
+    follows.mode = .on
+    follows.usesOriginal = true
+    let original = ExportWatermarkResolver.resolve(plan: follows, frameID: frameID, edit: edit, isComposite: false,
+                                                   availableMarks: [originalMark, batchMark])
+    c.expect(original.sourcePolicy == .original && original.finishedMarks == [originalFull]
+             && original.exportFinishedMarks == [originalFull],
+             "a Print Layout preview and file share the resolver's original finished watermark set while the base pass stays enabled")
+
+    let batch = WatermarkPlacement(mark: batchMark, stage: .full, anchor: .tl, dx: 0.21, dy: 0.19, size: 0.22, rotation: -0.27)
+    var custom = ExportWatermarkPlan()
+    custom.mode = .on
+    custom.usesOriginal = false
+    custom.batchPlacements = [batch]
+    let replaced = ExportWatermarkResolver.resolve(plan: custom, frameID: frameID, edit: edit, isComposite: false,
+                                                   availableMarks: [originalMark, batchMark])
+    c.expect(replaced.sourcePolicy == .suppress && replaced.finishedMarks == [batch]
+             && replaced.exportFinishedMarks == [batch],
+             "a Print Layout batch override uses the same ExportWatermarkPlan and resolver result in preview and file")
+
+    c.expect(canvas.canvas == sheet.sheet && canvas.photoRect == sheet.picture && canvas.turnsAfter == export.turnsAfter
+             && canvas.printCrop == crop && sheet.picture.minX >= 0 && sheet.picture.maxX <= sheet.sheet.width
+             && sheet.picture.minY >= 0 && sheet.picture.maxY <= sheet.sheet.height,
+             "the shared Print Layout canvas keeps rotation and printCrop while restricting watermark overlays to PrintSheetPlan.picture")
+    c.expect(!Mirror(reflecting: canvas).children.contains { $0.label == "guides" },
+             "guides are preview chrome only and are absent from the JPEG/TIFF canvas plan")
+}
+
 @main
 struct PrintLayoutSelfTest {
     @MainActor
@@ -800,6 +853,7 @@ struct PrintLayoutSelfTest {
         var c = Checker()
         planChecks(&c, PlanRules())
         canvasPlanChecks(&c)
+        printWatermarkPreviewChecks(&c)
         sheetChecks(&c, SheetRules(), scratch: scratch.appendingPathComponent("sheets", isDirectory: true))
         storeChecks(&c, scratch: scratch.appendingPathComponent("store", isDirectory: true))
         fieldChecks(&c)

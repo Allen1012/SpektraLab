@@ -92,7 +92,10 @@ struct ExportCanvasPreview: View {
     let refreshID: UUID
     let watermarkPlan: ExportWatermarkPlan?
     let overlayPlacements: [WatermarkPlacement]
-    var interactive = true
+    /// Print Layout guides are preview chrome only; the real export bitmap remains untouched.
+    let guidePlan: PrintSheetPlan?
+    let guidesVisible: Bool
+    var interactive: Bool
     @Binding var selectedPlacement: UUID?
     @Binding var selectionVisible: Bool
     let draftChanged: (UUID, WatermarkPlacement) -> Void
@@ -103,9 +106,23 @@ struct ExportCanvasPreview: View {
 
     private struct Input: Hashable {
         var frameID: LibraryFrame.ID?
+
         var recipe: ExportRecipe
         var layout: PrintLayout?
         var refreshID: UUID
+    }
+
+    init(frameID: LibraryFrame.ID?, recipe: ExportRecipe, layout: PrintLayout?, refreshID: UUID,
+         watermarkPlan: ExportWatermarkPlan?, overlayPlacements: [WatermarkPlacement],
+         guidePlan: PrintSheetPlan? = nil, guidesVisible: Bool = false, interactive: Bool = true,
+         selectedPlacement: Binding<UUID?>, selectionVisible: Binding<Bool>,
+         draftChanged: @escaping (UUID, WatermarkPlacement) -> Void,
+         interactionChanged: @escaping (Bool) -> Void) {
+        self.frameID = frameID; self.recipe = recipe; self.layout = layout; self.refreshID = refreshID
+        self.watermarkPlan = watermarkPlan; self.overlayPlacements = overlayPlacements
+        self.guidePlan = guidePlan; self.guidesVisible = guidesVisible; self.interactive = interactive
+        _selectedPlacement = selectedPlacement; _selectionVisible = selectionVisible
+        self.draftChanged = draftChanged; self.interactionChanged = interactionChanged
     }
 
     var body: some View {
@@ -121,6 +138,22 @@ struct ExportCanvasPreview: View {
                             .resizable()
                             .interpolation(.high)
                             .frame(width: fitted.width, height: fitted.height)
+                            #if DEBUG
+                            .background {
+                                if let guidePlan {
+                                    GeometryReader { proxy in
+                                        Color.clear.onChange(of: proxy.frame(in: .global), initial: true) { _, rect in
+                                            ExportCanvasPreview.sheetRect = rect
+                                            ExportCanvasPreview.drawnGuidePlan = guidePlan
+                                        }
+                                    }
+                                }
+                            }
+                            #endif
+                        if let guidePlan {
+                            PrintSheetGuidesOverlay(plan: guidePlan, visible: guidesVisible)
+                                .frame(width: fitted.width, height: fitted.height)
+                        }
                         let overlayRect = overlayRect(in: fitted, container: geo.size)
                         ExportWatermarkCanvasStage(placements: overlayPlacements, selected: $selectedPlacement,
                                                     selectedVisible: $selectionVisible, store: model.watermarks, changed: draftChanged,
@@ -143,6 +176,15 @@ struct ExportCanvasPreview: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .background(Theme.background)
+        #if DEBUG
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.width, initial: true) { _, width in
+                    ExportCanvasPreview.roomWidth = width
+                }
+            }
+        }
+        #endif
         .task(id: Input(frameID: frameID, recipe: recipe, layout: layout, refreshID: refreshID)) {
             state.render(frameID: frameID, recipe: recipe, layout: layout, watermarkPlan: watermarkPlan, exporter: exporter)
         }
@@ -159,3 +201,12 @@ struct ExportCanvasPreview: View {
         return CGRect(origin: origin, size: fitted)
     }
 }
+
+#if DEBUG
+extension ExportCanvasPreview {
+    /// The actual temporary-export sheet rectangle and plan drawn in the Export page.
+    static var sheetRect: CGRect = .zero
+    static var drawnGuidePlan: PrintSheetPlan?
+    static var roomWidth: CGFloat = 0
+}
+#endif

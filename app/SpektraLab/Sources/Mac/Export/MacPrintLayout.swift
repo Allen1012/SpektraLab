@@ -429,6 +429,39 @@ private struct PrintSeparated: ViewModifier {
     }
 }
 
+/// Preview-only Print Layout guides. This overlay consumes the same sheet plan as the exporter but
+/// never enters the export writer, so its dashed cell and border lines cannot reach the saved file.
+struct PrintSheetGuidesOverlay: View {
+    let plan: PrintSheetPlan
+    let visible: Bool
+
+    var body: some View {
+        GeometryReader { geometry in
+            if visible, !plan.cell.isEmpty, plan.sheet.width > 0, plan.sheet.height > 0 {
+                let scaleX = geometry.size.width / CGFloat(plan.sheet.width)
+                let scaleY = geometry.size.height / CGFloat(plan.sheet.height)
+                let cell = scaled(plan.cell, x: scaleX, y: scaleY)
+                ZStack(alignment: .topLeading) {
+                    Rectangle().strokeBorder(Theme.dim, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                        .frame(width: cell.width, height: cell.height).offset(x: cell.minX, y: cell.minY)
+                    if plan.refusal == nil, plan.layout.borderMM > 0 {
+                        let picture = scaled(plan.picture, x: scaleX, y: scaleY)
+                        Rectangle().strokeBorder(Theme.dim, lineWidth: 0.5)
+                            .frame(width: picture.width, height: picture.height).offset(x: picture.minX, y: picture.minY)
+                    }
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func scaled(_ box: PrintSheetPlan.Box, x: CGFloat, y: CGFloat) -> CGRect {
+        CGRect(x: CGFloat(box.minX) * x, y: CGFloat(box.minY) * y,
+               width: CGFloat(box.width) * x, height: CGFloat(box.height) * y)
+    }
+}
+
 // MARK: - the preview
 
 /// The sheet, as the plan lays it: paper white on the page's ground with a hairline edge, the picture as the canvas has
@@ -486,16 +519,8 @@ struct MacPrintSheetPreview: View {
                             .frame(width: shown.width, height: shown.height).offset(x: shown.minX, y: shown.minY)
                     }
             }
-            if guides, !plan.cell.isEmpty {
-                let cell = rect(plan.cell)
-                Rectangle().strokeBorder(Theme.dim, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    .frame(width: cell.width, height: cell.height).offset(x: cell.minX, y: cell.minY)
-                if plan.refusal == nil, plan.layout.borderMM > 0 {
-                    let inner = rect(plan.picture)
-                    Rectangle().strokeBorder(Theme.dim, lineWidth: 0.5)
-                        .frame(width: inner.width, height: inner.height).offset(x: inner.minX, y: inner.minY)
-                }
-            }
+            PrintSheetGuidesOverlay(plan: plan, visible: guides)
+                .frame(width: size.width, height: size.height)
         }
         .frame(width: size.width, height: size.height)
         .overlay(Rectangle().strokeBorder(Theme.rule, lineWidth: 1))
