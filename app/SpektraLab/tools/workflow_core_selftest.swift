@@ -77,6 +77,11 @@ struct WorkflowCheck { var passed = 0; var failed = 0
             let retry = try await coordinator.retryFailed(runID: run.id)
             check.expect(retry.status == .running && retry.retryCount == 1, "failed items retry through explicit lifecycle")
             try await coordinator.cancel(runID: retry.id)
+            let retriedCancelled = try await coordinator.retryAll(runID: retry.id)
+            let afterCancelledRetry = try await store.items(projectID: project.id)
+            check.expect(retriedCancelled.status == .running && afterCancelledRetry.contains { $0.id == current[0].id && $0.state == .completed }
+                         && afterCancelledRetry.contains { $0.id == current[1].id && $0.state == .pending }, "coordinator retryAll restores cancelled work without rerunning completed items")
+            try await coordinator.cancel(runID: retriedCancelled.id)
             let conflict = try await store.createRun(projectID: project.id, operation: "conflict", inputSnapshot: Data(), idempotencyKey: "conflict")
             _ = try await coordinator.start(runID: conflict.id)
             try await coordinator.pause(runID: conflict.id)

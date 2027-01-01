@@ -65,7 +65,13 @@ actor WorkflowCoordinator {
     }
 
     private func retry(_ run: WorkflowRun, failedOnly: Bool) async throws -> WorkflowRun {
-        guard run.status == .failed else { throw WorkflowError.invalidRunTransition(from: run.status, to: .running) }
+        if failedOnly {
+            guard run.status == .failed else { throw WorkflowError.invalidRunTransition(from: run.status, to: .running) }
+        } else {
+            guard [.failed, .cancelled, .interrupted].contains(run.status) else {
+                throw WorkflowError.invalidRunTransition(from: run.status, to: .running)
+            }
+        }
         let resumed = try await store.retryRun(runID: run.id, failedOnly: failedOnly, reason: failedOnly ? L(shown: "retry failed items") : L(shown: "retry all"))
         activeProjects.insert(resumed.projectID)
         return resumed

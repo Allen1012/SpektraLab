@@ -109,13 +109,8 @@ actor WorkflowStore {
     private static func data<T: Encodable>(_ value: T) throws -> Data { try JSONEncoder().encode(value) }
     private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) }
-        catch {
-            let message = String(describing: error)
-            if message.contains("WorkflowRunStatus") || message.contains("WorkflowStage") || message.contains("WorkflowItemState") || message.contains("WorkflowFailureKind") {
-                throw WorkflowError.unsupportedData(message)
-            }
-            throw WorkflowError.corruptDatabase(message)
-        }
+        catch DecodingError.dataCorrupted(let context) { throw WorkflowError.unsupportedData(context.debugDescription) }
+        catch { throw WorkflowError.corruptDatabase(String(describing: error)) }
     }
     private static func blob(_ stmt: OpaquePointer, _ column: Int32) -> Data {
         guard let bytes = sqlite3_column_blob(stmt, column) else { return Data() }
