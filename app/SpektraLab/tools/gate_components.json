@@ -380,6 +380,15 @@
    ]
   },
   {
+   "id": "workflow",
+   "about": "persistent photography workflow models, storage and resumable task coordination",
+   "depends": [],
+   "paths": [
+    "Sources/Workflow/"
+   ],
+   "checks": []
+  },
+  {
    "id": "agent",
    "depends": [
     "develop",

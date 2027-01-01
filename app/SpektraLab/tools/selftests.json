@@ -1245,6 +1245,7 @@
     "$src/Workflow/WorkflowModels.swift",
     "$src/Workflow/WorkflowStore.swift",
     "$src/Workflow/WorkflowCoordinator.swift",
+    "$src/Workflow/WorkflowService.swift",
     "$here/tools/workflow_core_selftest.swift"
    ],
    "run": "\"$out/workflow_core_selftest\"",

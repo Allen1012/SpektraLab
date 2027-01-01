@@ -1,136 +1,572 @@
-// workflow_core_selftest.swift — isolated persistence and lifecycle proof for the workflow core.
+// workflow_core_selftest.swift — isolated persistence, migration and lifecycle proof for the workflow core.
 
 import Foundation
 import SQLite3
 
-struct WorkflowCheck { var passed = 0; var failed = 0
-    mutating func expect(_ value: Bool, _ message: String) { if value { passed += 1 } else { failed += 1; print("  FAILED: \(message)") } }
-    mutating func failure(_ message: String, _ error: Error) { failed += 1; print("  FAILED: \(message): \(error)") }
+struct WorkflowCheck {
+    var passed = 0
+    var failed = 0
+
+    mutating func expect(_ value: Bool, _ message: String) {
+        if value { passed += 1 }
+        else { failed += 1; print("  FAILED: \(message)") }
+    }
+
+    mutating func failure(_ message: String, _ error: Error) {
+        failed += 1
+        print("  FAILED: \(message): \(error)")
+    }
+}
+
+private enum SQLiteValue {
+    case text(String), integer(Int64), real(Double), blob(Data), null
+}
+
+private struct V1Fixture {
+    let project: WorkflowProject
+    let item: WorkflowItem
+    let run: WorkflowRun
+    let checkpoint: WorkflowCheckpoint
 }
 
 @main struct WorkflowCoreSelfTest {
+    @MainActor
     static func main() async {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("workflow-core-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("workflow.sqlite")
-        let store = WorkflowStore(url: url)
+        do { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
+        catch { print("workflow core setup failed: \(error)"); exit(1) }
+
         var check = WorkflowCheck()
-        let photos = [WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a"), WorkflowPhotoSnapshot(reference: "source/b", sourceFingerprint: "sha-b")]
-        let project = WorkflowProject(title: "Event", kind: .event, sourceID: "catalog", photoSnapshot: photos)
-        let items = photos.map { WorkflowItem(projectID: project.id, photo: $0) }
-        do {
-            _ = try await store.create(project, items: items)
-            check.expect(try await store.project(project.id)?.title == "Event", "project is readable after creation")
-            check.expect(try await store.items(projectID: project.id).count == 2, "project snapshot creates independent workflow items")
-            let food = WorkflowProject(title: "Food", kind: .product, productKind: .food, sourceID: "x", photoSnapshot: [])
-            let standard = WorkflowProject(title: "Product", kind: .product, productKind: .standardProduct, sourceID: "x", photoSnapshot: [])
-            let still = WorkflowProject(title: "Still", kind: .product, productKind: .creativeStillLife, sourceID: "x", photoSnapshot: [])
-            check.expect(project.productKind == nil && food.productKind == .food && standard.productKind == .standardProduct && still.productKind == .creativeStillLife,
-                         "activity and all three product subtype models encode independently")
-        } catch { check.failure("create/read", error) }
-        do {
-            var stage = project
-            stage = try await store.transition(projectID: project.id, expectedVersion: stage.version, to: .imported, actor: .system, reason: "imported")
-            stage = try await store.transition(projectID: project.id, expectedVersion: stage.version, to: .cullingReady, actor: .system, reason: "ready")
-            stage = try await store.transition(projectID: project.id, expectedVersion: stage.version, to: .cullingReview, actor: .system, reason: "review")
-            do { _ = try await store.transition(projectID: project.id, expectedVersion: stage.version, to: .selectionConfirmed, actor: .agent, reason: "skip"); check.expect(false, "agent cannot cross human gate") }
-            catch WorkflowError.humanConfirmationRequired { check.expect(true, "agent cannot cross human gate") }
-            catch { check.failure("human gate", error) }
-            stage = try await store.transition(projectID: project.id, expectedVersion: stage.version, to: .selectionConfirmed, actor: .user, reason: "approved")
-            check.expect(stage.stage == .selectionConfirmed, "legal ordered stage transition succeeds")
-            check.expect((try await store.audits(projectID: project.id)).count == 5, "state changes and audit rows commit together")
-            do { _ = try await store.transition(projectID: project.id, expectedVersion: 0, to: .styleReview, actor: .user, reason: "bad"); check.expect(false, "stale version refused") }
-            catch WorkflowError.versionConflict { check.expect(true, "stale version refused") }
-            catch { check.failure("version conflict", error) }
-        } catch { check.failure("transitions", error) }
-        do {
-            let run = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data("input".utf8), idempotencyKey: "once")
-            let duplicate = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data("input".utf8), idempotencyKey: "once")
-            check.expect(run.id == duplicate.id, "same idempotency key, operation and input returns the original run")
-            do { _ = try await store.createRun(projectID: project.id, operation: "other", inputSnapshot: Data("input".utf8), idempotencyKey: "once"); check.expect(false, "same key with another operation is refused") }
-            catch WorkflowError.idempotencyConflict { check.expect(true, "same key with another operation is refused") }
-            catch { check.failure("idempotency operation", error) }
-            do { _ = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data("other".utf8), idempotencyKey: "once"); check.expect(false, "same key with another input is refused") }
-            catch WorkflowError.idempotencyConflict { check.expect(true, "same key with another input is refused") }
-            catch { check.failure("idempotency input", error) }
-            let otherProject = WorkflowProject(title: "Other", kind: .event, sourceID: "catalog", photoSnapshot: [])
-            _ = try await store.create(otherProject, items: [])
-            let otherRun = try await store.createRun(projectID: otherProject.id, operation: "test", inputSnapshot: Data("input".utf8), idempotencyKey: "once")
-            check.expect(otherRun.id != run.id, "different projects may reuse an idempotency key")
-            let coordinator = WorkflowCoordinator(store: store)
-            _ = try await coordinator.start(runID: run.id)
-            await store.injectFailure(.checkpoint)
-            do { try await coordinator.pause(runID: run.id, payload: Data("fault".utf8)); check.expect(false, "checkpoint fault refused") }
-            catch WorkflowError.injectedFailure { check.expect(true, "checkpoint fault refused") }
-            catch { check.failure("checkpoint fault", error) }
-            check.expect(try await store.run(id: run.id)?.status == .running, "checkpoint failure rolls back the pause transition")
-            await store.injectFailure(nil)
-            do { _ = try await coordinator.start(runID: run.id); check.expect(false, "project mutual exclusion") }
-            catch WorkflowError.projectBusy { check.expect(true, "project mutual exclusion") }
-            catch { check.failure("project mutual exclusion", error) }
-            try await coordinator.pause(runID: run.id, payload: Data("pause".utf8))
-            check.expect(try await store.run(id: run.id)?.status == .paused, "pause persists run state")
-            _ = try await coordinator.resume(runID: run.id)
-            let current = try await store.items(projectID: project.id)
-            try await coordinator.complete(runID: run.id, itemID: current[0].id, expectedVersion: current[0].version)
-            try await coordinator.fail(runID: run.id, itemID: current[1].id, expectedVersion: current[1].version, kind: .stepFailed)
-            let retry = try await coordinator.retryFailed(runID: run.id)
-            check.expect(retry.status == .running && retry.retryCount == 1, "failed items retry through explicit lifecycle")
-            try await coordinator.cancel(runID: retry.id)
-            let retriedCancelled = try await coordinator.retryAll(runID: retry.id)
-            let afterCancelledRetry = try await store.items(projectID: project.id)
-            check.expect(retriedCancelled.status == .running && afterCancelledRetry.contains { $0.id == current[0].id && $0.state == .completed }
-                         && afterCancelledRetry.contains { $0.id == current[1].id && $0.state == .pending }, "coordinator retryAll restores cancelled work without rerunning completed items")
-            try await coordinator.cancel(runID: retriedCancelled.id)
-            let conflict = try await store.createRun(projectID: project.id, operation: "conflict", inputSnapshot: Data(), idempotencyKey: "conflict")
-            _ = try await coordinator.start(runID: conflict.id)
-            try await coordinator.pause(runID: conflict.id)
-            let external = try await store.items(projectID: project.id).first!
-            var changed = external; changed.state = .cancelled
-            _ = try await store.updateItem(changed, expectedVersion: external.version, reason: "external change")
-            do { _ = try await coordinator.resume(runID: conflict.id); check.expect(false, "resume refuses newer item version") }
-            catch WorkflowError.versionConflict { check.expect(true, "resume refuses newer item version") }
-            catch { check.failure("resume version conflict", error) }
-        } catch { check.failure("coordinator", error) }
-        do {
-            let running = try await store.createRun(projectID: project.id, operation: "restart", inputSnapshot: Data(), idempotencyKey: "restart")
-            _ = try await store.setRun(running.id, to: .running, reason: "start")
-            let reopened = WorkflowStore(url: url)
-            let restored = try await reopened.recoverInterruptedRuns()
-            check.expect(restored.contains { $0.id == running.id && $0.status == .interrupted }, "restart marks running tasks interrupted")
-        } catch { check.failure("restart recovery", error) }
-        do {
-            let newerURL = root.appendingPathComponent("newer.sqlite")
-            var database: OpaquePointer?
-            sqlite3_open_v2(newerURL.path, &database, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil)
-            sqlite3_exec(database, "PRAGMA user_version = 99", nil, nil, nil); sqlite3_close_v2(database)
-            do { _ = try await WorkflowStore(url: newerURL).projects(); check.expect(false, "newer schema refused") }
-            catch WorkflowError.newerSchema { check.expect(true, "newer schema refused") }
-            catch { check.failure("newer schema", error) }
-            let corruptURL = root.appendingPathComponent("corrupt.sqlite")
-            try Data("not sqlite".utf8).write(to: corruptURL)
-            do { _ = try await WorkflowStore(url: corruptURL).projects(); check.expect(false, "corrupt database refused") }
-            catch WorkflowError.corruptDatabase { check.expect(true, "corrupt database refused") }
-            catch { check.failure("corrupt database", error) }
-        } catch { check.failure("database compatibility", error) }
-        do {
-            let before = try await store.project(project.id)
-            await store.injectFailure(.audit)
-            do { _ = try await store.transition(projectID: project.id, expectedVersion: before!.version, to: .styleReview, actor: .system, reason: "fault"); check.expect(false, "audit fault refused") }
-            catch WorkflowError.injectedFailure { check.expect(true, "audit fault refused") }
-            catch { check.failure("audit fault", error) }
-            check.expect(try await store.project(project.id)?.version == before?.version, "failed audit rolls back state update")
-            await store.injectFailure(nil)
-            await store.injectFailure(.state)
-            do { _ = try await store.transition(projectID: project.id, expectedVersion: before!.version, to: .styleReview, actor: .system, reason: "state fault"); check.expect(false, "state fault refused") }
-            catch WorkflowError.injectedFailure { check.expect(true, "state fault refused") }
-            catch { check.failure("state fault", error) }
-            check.expect(try await store.project(project.id)?.version == before?.version, "failed state write preserves project version")
-            await store.injectFailure(nil)
-            try await store.delete(projectID: project.id)
-            check.expect(try await store.project(project.id) == nil, "deleting workflow project leaves only workflow records removed")
-        } catch { check.failure("rollback/delete", error) }
+        await checkMigration(root: root, check: &check)
+        await checkMigrationRollback(root: root, check: &check)
+        await checkUnknownEnums(root: root, check: &check)
+        await checkCorruptionClassification(root: root, check: &check)
+        await checkLifecycleAndService(root: root, check: &check)
+        await checkExistingCoreBehavior(root: root, check: &check)
+
         print("workflow core checks: \(check.passed) passed, \(check.failed) failed")
         exit(check.failed == 0 ? 0 : 1)
     }
+
+    @MainActor
+    private static func checkMigration(root: URL, check: inout WorkflowCheck) async {
+        let url = root.appendingPathComponent("migration.sqlite")
+        do {
+            let fixture = try createV1Fixture(at: url)
+            let store = WorkflowStore(url: url)
+            check.expect(try await store.project(fixture.project.id) == fixture.project, "schema v1 project survives migration")
+            check.expect(try await store.items(projectID: fixture.project.id) == [fixture.item], "schema v1 item survives migration")
+            check.expect(try await store.run(id: fixture.run.id) == fixture.run, "schema v1 run survives migration")
+            check.expect(try await store.latestCheckpoint(runID: fixture.run.id) == fixture.checkpoint, "schema v1 checkpoint survives migration")
+            let oldAudits = try await store.audits(projectID: fixture.project.id)
+            check.expect(oldAudits.count == 1 && oldAudits[0].oldStage == .created && oldAudits[0].newStage == .imported,
+                         "schema v1 audit survives migration")
+            check.expect(oldAudits.first?.oldRunStatus == nil && oldAudits.first?.newRunStatus == nil,
+                         "new audit status columns are null for legacy rows")
+            check.expect(try databaseVersion(at: url) == 2, "schema v1 migrates to user_version 2")
+            check.expect(try columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 1
+                         && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
+                         "migration adds each audit status column once")
+
+            let transitioned = try await store.transition(projectID: fixture.project.id, expectedVersion: fixture.project.version,
+                                                          to: .cullingReady, actor: .system, reason: "post-migration audit")
+            check.expect(transitioned.stage == .cullingReady, "new state is writable after migration")
+            check.expect(try await store.audits(projectID: fixture.project.id).count == 2, "new audit is writable after migration")
+
+            let reopened = WorkflowStore(url: url)
+            check.expect(try await reopened.project(fixture.project.id)?.stage == .cullingReady,
+                         "second open reads migrated data without repeating migration")
+            check.expect(try databaseVersion(at: url) == 2
+                         && columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 1
+                         && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
+                         "second open keeps user_version 2 and does not duplicate columns")
+        } catch { check.failure("schema v1 migration", error) }
+    }
+
+    @MainActor
+    private static func checkMigrationRollback(root: URL, check: inout WorkflowCheck) async {
+        let points: [WorkflowStore.FaultPoint] = [.migrationFirstColumn, .migrationSecondColumn, .migrationVersion]
+        for point in points {
+            let url = root.appendingPathComponent("rollback-\(point.rawValue).sqlite")
+            do {
+                let fixture = try createV1Fixture(at: url)
+                let failing = WorkflowStore(url: url)
+                await failing.injectFailure(point)
+                do {
+                    _ = try await failing.projects()
+                    check.expect(false, "\(point.rawValue) migration fault is raised")
+                } catch WorkflowError.injectedFailure(let rawPoint) {
+                    check.expect(rawPoint == point.rawValue, "\(point.rawValue) migration fault is raised")
+                } catch { check.failure("\(point.rawValue) injected migration fault", error) }
+
+                check.expect(try databaseVersion(at: url) == 1, "\(point.rawValue) rollback preserves user_version 1")
+                check.expect(try columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 0
+                             && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 0,
+                             "\(point.rawValue) rollback leaves no half-migrated columns")
+                check.expect(try legacyRowsReadable(at: url, fixture: fixture), "\(point.rawValue) rollback preserves every legacy row")
+
+                let retry = WorkflowStore(url: url)
+                let migratedProject = try await retry.project(fixture.project.id)
+                let migratedItems = try await retry.items(projectID: fixture.project.id)
+                let migratedRun = try await retry.run(id: fixture.run.id)
+                let migratedCheckpoint = try await retry.latestCheckpoint(runID: fixture.run.id)
+                let migratedAudits = try await retry.audits(projectID: fixture.project.id)
+                check.expect(migratedProject == fixture.project
+                             && migratedItems == [fixture.item]
+                             && migratedRun == fixture.run
+                             && migratedCheckpoint == fixture.checkpoint
+                             && migratedAudits.count == 1,
+                             "\(point.rawValue) normal retry migrates and reads all legacy data")
+                check.expect(try databaseVersion(at: url) == 2, "\(point.rawValue) normal retry reaches user_version 2")
+            } catch { check.failure("\(point.rawValue) migration rollback", error) }
+        }
+    }
+
+    @MainActor
+    private static func checkUnknownEnums(root: URL, check: inout WorkflowCheck) async {
+        struct UnknownCase {
+            let name: String
+            let type: String
+            let rawValue: String
+            let mutate: (URL, V1Fixture) throws -> Void
+            let read: (WorkflowStore, V1Fixture) async throws -> Void
+        }
+        let cases: [UnknownCase] = [
+            .init(name: "project kind", type: "WorkflowProjectKind", rawValue: "futureProject",
+                  mutate: { try mutatePayload(at: $0, table: "workflow_project", id: $1.project.id, values: ["kind": "futureProject"]) },
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "product kind", type: "WorkflowProductKind", rawValue: "futureProduct",
+                  mutate: { try mutatePayload(at: $0, table: "workflow_project", id: $1.project.id, values: ["kind": "product", "productKind": "futureProduct"]) },
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "project stage", type: "WorkflowStage", rawValue: "futureStage",
+                  mutate: { try mutatePayload(at: $0, table: "workflow_project", id: $1.project.id, values: ["stage": "futureStage"]) },
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "audit stage", type: "WorkflowStage", rawValue: "futureAuditStage",
+                  mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_audit SET old_stage=?", values: [.text("futureAuditStage")]) },
+                  read: { store, fixture in _ = try await store.audits(projectID: fixture.project.id) }),
+            .init(name: "run status", type: "WorkflowRunStatus", rawValue: "futureStatus",
+                  mutate: { try mutatePayload(at: $0, table: "workflow_run", id: $1.run.id, values: ["status": "futureStatus"]) },
+                  read: { store, fixture in _ = try await store.run(id: fixture.run.id) }),
+            .init(name: "audit run status", type: "WorkflowRunStatus", rawValue: "futureAuditStatus",
+                  mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_audit SET old_run_status=?", values: [.text("futureAuditStatus")]) },
+                  read: { store, fixture in _ = try await store.audits(projectID: fixture.project.id) }),
+            .init(name: "item state", type: "WorkflowItemState", rawValue: "futureItemState",
+                  mutate: { try mutatePayload(at: $0, table: "workflow_item", id: $1.item.id, values: ["state": "futureItemState"]) },
+                  read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "failure kind", type: "WorkflowFailureKind", rawValue: "futureFailure",
+                  mutate: { try mutatePayload(at: $0, table: "workflow_item", id: $1.item.id, values: ["failure": "futureFailure"]) },
+                  read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "audit actor", type: "WorkflowActorKind", rawValue: "futureActor",
+                  mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_audit SET actor=?", values: [.text("futureActor")]) },
+                  read: { store, fixture in _ = try await store.audits(projectID: fixture.project.id) })
+        ]
+
+        for value in cases {
+            let url = root.appendingPathComponent("unknown-\(value.type).sqlite")
+            do {
+                let fixture = try createV2Fixture(at: url)
+                try value.mutate(url, fixture)
+                do {
+                    try await value.read(WorkflowStore(url: url), fixture)
+                    check.expect(false, "\(value.name) rejects unknown raw value")
+                } catch WorkflowError.unsupportedData(let type, let rawValue) {
+                    check.expect(type == value.type && rawValue == value.rawValue,
+                                 "\(value.name) reports structured type and raw value")
+                } catch { check.failure("\(value.name) unknown raw value classification", error) }
+            } catch { check.failure("\(value.name) fixture", error) }
+        }
+    }
+
+    @MainActor
+    private static func checkCorruptionClassification(root: URL, check: inout WorkflowCheck) async {
+        let invalidJSONURL = root.appendingPathComponent("invalid-json.sqlite")
+        do {
+            let fixture = try createV2Fixture(at: invalidJSONURL)
+            try execute(at: invalidJSONURL, sql: "UPDATE workflow_project SET payload=? WHERE id=?",
+                        values: [.blob(Data("{invalid json".utf8)), .text(fixture.project.id.uuidString)])
+            do {
+                _ = try await WorkflowStore(url: invalidJSONURL).projects()
+                check.expect(false, "invalid JSON is rejected")
+            } catch WorkflowError.corruptDatabase {
+                check.expect(true, "invalid JSON is corrupt data, not an unknown enum")
+            } catch { check.failure("invalid JSON classification", error) }
+        } catch { check.failure("invalid JSON fixture", error) }
+
+        let corruptPageURL = root.appendingPathComponent("corrupt-page.sqlite")
+        do {
+            _ = try createV2Fixture(at: corruptPageURL)
+            try corruptTableRootPage(at: corruptPageURL, table: "workflow_project")
+            check.expect(try databaseVersion(at: corruptPageURL) == 2, "physical corruption fixture keeps PRAGMA user_version readable")
+            do {
+                _ = try await WorkflowStore(url: corruptPageURL).projects()
+                check.expect(false, "corrupt table page is rejected")
+            } catch WorkflowError.corruptDatabase {
+                check.expect(true, "SQLite physical page corruption is classified as corruptDatabase")
+            } catch { check.failure("SQLite physical corruption classification", error) }
+        } catch { check.failure("SQLite physical corruption fixture", error) }
+    }
+
+    @MainActor
+    private static func checkLifecycleAndService(root: URL, check: inout WorkflowCheck) async {
+        let listURL = root.appendingPathComponent("project-list.sqlite")
+        do {
+            let store = WorkflowStore(url: listURL)
+            let first = WorkflowProject(title: "First", kind: .event, sourceID: "catalog", photoSnapshot: [])
+            let second = WorkflowProject(title: "Second", kind: .event, sourceID: "catalog", photoSnapshot: [])
+            _ = try await store.create(first, items: [])
+            _ = try await store.create(second, items: [])
+            check.expect(try await store.projects().map(\.id) == [first.id, second.id], "projects() reads normal schema in insertion order")
+        } catch { check.failure("normal project list", error) }
+
+        let serviceURL = root.appendingPathComponent("service-idempotency.sqlite")
+        do {
+            let service = WorkflowService(url: serviceURL)
+            let project = try await service.createProject(title: "Service", kind: .event, sourceID: "catalog",
+                                                          photos: [WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")])
+            let first = try await service.startTestRun(projectID: project.id, operation: "test", input: Data("input".utf8), idempotencyKey: "same")
+            let replay = try await service.startTestRun(projectID: project.id, operation: "test", input: Data("input".utf8), idempotencyKey: "same")
+            check.expect(first.id == replay.id && replay.status == .running, "service start is idempotent for an identical replay")
+        } catch { check.failure("service idempotency", error) }
+
+        let exclusionURL = root.appendingPathComponent("retry-exclusion.sqlite")
+        do {
+            let store = WorkflowStore(url: exclusionURL)
+            let photo = WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")
+            let project = WorkflowProject(title: "Exclusion", kind: .event, sourceID: "catalog", photoSnapshot: [photo])
+            let item = WorkflowItem(projectID: project.id, photo: photo)
+            _ = try await store.create(project, items: [item])
+            let failed = try await store.createRun(projectID: project.id, operation: "failed", inputSnapshot: Data(), idempotencyKey: "failed")
+            _ = try await store.setRun(failed.id, to: .running, reason: "start failed run")
+            _ = try await store.setRun(failed.id, to: .failed, failure: .stepFailed, reason: "fail run")
+            let active = try await store.createRun(projectID: project.id, operation: "active", inputSnapshot: Data(), idempotencyKey: "active")
+            _ = try await store.setRun(active.id, to: .running, reason: "start active run")
+            do {
+                _ = try await store.retryRun(runID: failed.id, failedOnly: false, reason: "retry")
+                check.expect(false, "retry rejects another running run in the project")
+            } catch WorkflowError.projectBusy {
+                check.expect(true, "retry rejects another running run in the project")
+            } catch { check.failure("retry project exclusion", error) }
+        } catch { check.failure("retry exclusion fixture", error) }
+
+        let retryVersionURL = root.appendingPathComponent("retry-version.sqlite")
+        do {
+            let store = WorkflowStore(url: retryVersionURL)
+            let photo = WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")
+            let project = WorkflowProject(title: "Retry Version", kind: .event, sourceID: "catalog", photoSnapshot: [photo])
+            let item = WorkflowItem(projectID: project.id, photo: photo)
+            _ = try await store.create(project, items: [item])
+            let run = try await store.createRun(projectID: project.id, operation: "retry", inputSnapshot: Data(), idempotencyKey: "retry")
+            _ = try await store.setRun(run.id, to: .running, reason: "start")
+            _ = try await store.setRun(run.id, to: .failed, failure: .stepFailed, reason: "fail")
+            var changed = item; changed.state = .cancelled
+            _ = try await store.updateItem(changed, expectedVersion: item.version, reason: "external update")
+            do {
+                _ = try await store.retryRun(runID: run.id, failedOnly: false, reason: "retry")
+                check.expect(false, "retry rejects a newer project item version")
+            } catch WorkflowError.versionConflict {
+                check.expect(true, "retry rejects a newer project item version")
+            } catch { check.failure("retry version conflict", error) }
+        } catch { check.failure("retry version fixture", error) }
+
+        let cancelURL = root.appendingPathComponent("cancel-exclusion.sqlite")
+        do {
+            let store = WorkflowStore(url: cancelURL)
+            let coordinator = WorkflowCoordinator(store: store)
+            let photo = WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")
+            let project = WorkflowProject(title: "Cancel Exclusion", kind: .event, sourceID: "catalog", photoSnapshot: [photo])
+            let item = WorkflowItem(projectID: project.id, photo: photo)
+            _ = try await store.create(project, items: [item])
+            let paused = try await store.createRun(projectID: project.id, operation: "paused", inputSnapshot: Data(), idempotencyKey: "paused")
+            _ = try await coordinator.start(runID: paused.id)
+            try await coordinator.pause(runID: paused.id)
+            let active = try await store.createRun(projectID: project.id, operation: "active", inputSnapshot: Data(), idempotencyKey: "active")
+            _ = try await coordinator.start(runID: active.id)
+            let before = try await store.items(projectID: project.id)
+            do {
+                try await store.cancelRunAndItems(runID: paused.id, reason: "cancel paused")
+                check.expect(false, "cancelling an older run rejects another running run")
+            } catch WorkflowError.projectBusy {
+                check.expect(true, "cancelling an older run rejects another running run")
+            } catch { check.failure("cancel project exclusion", error) }
+            check.expect(try await store.items(projectID: project.id) == before, "rejected cancellation does not change active run items")
+        } catch { check.failure("cancel exclusion fixture", error) }
+    }
+
+    @MainActor
+    private static func checkExistingCoreBehavior(root: URL, check: inout WorkflowCheck) async {
+        let url = root.appendingPathComponent("existing-core.sqlite")
+        do {
+            let store = WorkflowStore(url: url)
+            let photos = [
+                WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a"),
+                WorkflowPhotoSnapshot(reference: "source/b", sourceFingerprint: "sha-b")
+            ]
+            var project = WorkflowProject(title: "Existing Core", kind: .event, sourceID: "catalog", photoSnapshot: photos)
+            let items = photos.map { WorkflowItem(projectID: project.id, photo: $0) }
+            _ = try await store.create(project, items: items)
+            project = try await store.transition(projectID: project.id, expectedVersion: project.version, to: .imported, actor: .system, reason: "imported")
+            project = try await store.transition(projectID: project.id, expectedVersion: project.version, to: .cullingReady, actor: .system, reason: "ready")
+            project = try await store.transition(projectID: project.id, expectedVersion: project.version, to: .cullingReview, actor: .system, reason: "review")
+            do {
+                _ = try await store.transition(projectID: project.id, expectedVersion: project.version, to: .selectionConfirmed, actor: .agent, reason: "agent")
+                check.expect(false, "agent cannot cross a human confirmation gate")
+            } catch WorkflowError.humanConfirmationRequired {
+                check.expect(true, "agent cannot cross a human confirmation gate")
+            } catch { check.failure("human confirmation gate", error) }
+
+            let run = try await store.createRun(projectID: project.id, operation: "existing", inputSnapshot: Data("input".utf8), idempotencyKey: "existing")
+            let duplicate = try await store.createRun(projectID: project.id, operation: "existing", inputSnapshot: Data("input".utf8), idempotencyKey: "existing")
+            check.expect(run.id == duplicate.id, "store idempotency replay returns the original run")
+            do {
+                _ = try await store.createRun(projectID: project.id, operation: "different", inputSnapshot: Data("input".utf8), idempotencyKey: "existing")
+                check.expect(false, "idempotency key rejects different operation")
+            } catch WorkflowError.idempotencyConflict {
+                check.expect(true, "idempotency key rejects different operation")
+            } catch { check.failure("idempotency operation conflict", error) }
+
+            let coordinator = WorkflowCoordinator(store: store)
+            _ = try await coordinator.start(runID: run.id)
+            await store.injectFailure(.checkpoint)
+            do {
+                try await coordinator.pause(runID: run.id, payload: Data("checkpoint".utf8))
+                check.expect(false, "checkpoint fault is raised")
+            } catch WorkflowError.injectedFailure {
+                check.expect(true, "checkpoint fault is raised")
+            } catch { check.failure("checkpoint fault", error) }
+            check.expect(try await store.run(id: run.id)?.status == .running, "checkpoint fault rolls back pause state")
+            await store.injectFailure(nil)
+            try await coordinator.pause(runID: run.id)
+
+            let before = try await store.project(project.id)
+            await store.injectFailure(.audit)
+            do {
+                _ = try await store.transition(projectID: project.id, expectedVersion: before!.version, to: .selectionConfirmed, actor: .user, reason: "audit fault")
+                check.expect(false, "audit fault is raised")
+            } catch WorkflowError.injectedFailure {
+                check.expect(true, "audit fault is raised")
+            } catch { check.failure("audit fault", error) }
+            check.expect(try await store.project(project.id)?.version == before?.version, "audit fault rolls back project state")
+            await store.injectFailure(nil)
+
+            _ = try await coordinator.resume(runID: run.id)
+            let recoveredStore = WorkflowStore(url: url)
+            let recovered = try await recoveredStore.recoverInterruptedRuns()
+            check.expect(recovered.contains { $0.id == run.id && $0.status == .interrupted }, "restart marks running runs interrupted")
+        } catch { check.failure("existing core behavior", error) }
+
+        let newerURL = root.appendingPathComponent("newer.sqlite")
+        do {
+            try withDatabase(at: newerURL) { try exec($0, "PRAGMA user_version = 99") }
+            do {
+                _ = try await WorkflowStore(url: newerURL).projects()
+                check.expect(false, "newer workflow schema is refused")
+            } catch WorkflowError.newerSchema {
+                check.expect(true, "newer workflow schema is refused")
+            } catch { check.failure("newer schema classification", error) }
+        } catch { check.failure("newer schema fixture", error) }
+    }
+
+    private static func createV1Fixture(at url: URL) throws -> V1Fixture {
+        try? FileManager.default.removeItem(at: url)
+        let photo = WorkflowPhotoSnapshot(reference: "legacy/source", sourceFingerprint: "legacy-sha", capturedAt: Date(timeIntervalSince1970: 100), metadata: ["camera": "legacy"])
+        var project = WorkflowProject(id: UUID(), title: "Legacy", kind: .event, sourceID: "legacy-catalog", photoSnapshot: [photo],
+                                      templateVersion: "phase1", privacyMode: "local", version: 3,
+                                      createdAt: Date(timeIntervalSince1970: 200), updatedAt: Date(timeIntervalSince1970: 300))
+        project.stage = .imported
+        let item = WorkflowItem(id: UUID(), projectID: project.id, photo: photo, state: .pending, version: 4,
+                                retryCount: 1, failure: nil, updatedAt: Date(timeIntervalSince1970: 400))
+        let run = WorkflowRun(id: UUID(), projectID: project.id, operation: "legacy-run", inputSnapshot: Data("legacy-input".utf8),
+                              itemVersions: [item.id: item.version], idempotencyKey: "legacy-key", status: .paused, retryCount: 2,
+                              failure: nil, createdAt: Date(timeIntervalSince1970: 500), startedAt: Date(timeIntervalSince1970: 600), endedAt: nil)
+        let checkpoint = WorkflowCheckpoint(id: UUID(), runID: run.id, sequence: 7, completedItemIDs: [],
+                                            payload: Data("legacy-checkpoint".utf8), createdAt: Date(timeIntervalSince1970: 700))
+        let encoder = JSONEncoder()
+        try withDatabase(at: url) { db in
+            try exec(db, "PRAGMA foreign_keys = ON")
+            try exec(db, """
+                CREATE TABLE workflow_project(
+                  id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL);
+                CREATE TABLE workflow_item(
+                  id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                  photo_reference TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL,
+                  UNIQUE(project_id, photo_reference));
+                CREATE TABLE workflow_run(
+                  id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                  status TEXT NOT NULL, idempotency_key TEXT NOT NULL, payload BLOB NOT NULL,
+                  UNIQUE(project_id, idempotency_key));
+                CREATE TABLE workflow_checkpoint(
+                  id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES workflow_run(id) ON DELETE CASCADE,
+                  sequence INTEGER NOT NULL, payload BLOB NOT NULL, UNIQUE(run_id, sequence));
+                CREATE TABLE workflow_audit(
+                  id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                  run_id TEXT REFERENCES workflow_run(id) ON DELETE SET NULL, old_stage TEXT, new_stage TEXT,
+                  reason TEXT NOT NULL, actor TEXT NOT NULL, created_at REAL NOT NULL);
+                CREATE TABLE delivery_manifest(
+                  id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                  run_id TEXT REFERENCES workflow_run(id) ON DELETE SET NULL, payload BLOB NOT NULL);
+                """)
+            try execute(db, sql: "INSERT INTO workflow_project(id,title,stage,version,payload) VALUES(?,?,?,?,?)",
+                        values: [.text(project.id.uuidString), .text(project.title), .text(project.stage.rawValue), .integer(Int64(project.version)), .blob(try encoder.encode(project))])
+            try execute(db, sql: "INSERT INTO workflow_item(id,project_id,photo_reference,state,version,payload) VALUES(?,?,?,?,?,?)",
+                        values: [.text(item.id.uuidString), .text(project.id.uuidString), .text(item.photo.reference), .text(item.state.rawValue), .integer(Int64(item.version)), .blob(try encoder.encode(item))])
+            try execute(db, sql: "INSERT INTO workflow_run(id,project_id,status,idempotency_key,payload) VALUES(?,?,?,?,?)",
+                        values: [.text(run.id.uuidString), .text(project.id.uuidString), .text(run.status.rawValue), .text(run.idempotencyKey), .blob(try encoder.encode(run))])
+            try execute(db, sql: "INSERT INTO workflow_checkpoint(id,run_id,sequence,payload) VALUES(?,?,?,?)",
+                        values: [.text(checkpoint.id.uuidString), .text(run.id.uuidString), .integer(Int64(checkpoint.sequence)), .blob(try encoder.encode(checkpoint))])
+            try execute(db, sql: "INSERT INTO workflow_audit(project_id,run_id,old_stage,new_stage,reason,actor,created_at) VALUES(?,?,?,?,?,?,?)",
+                        values: [.text(project.id.uuidString), .text(run.id.uuidString), .text(WorkflowStage.created.rawValue), .text(WorkflowStage.imported.rawValue), .text("legacy audit"), .text(WorkflowActorKind.user.rawValue), .real(800)])
+            try exec(db, "PRAGMA user_version = 1")
+        }
+        return V1Fixture(project: project, item: item, run: run, checkpoint: checkpoint)
+    }
+
+    private static func createV2Fixture(at url: URL) throws -> V1Fixture {
+        let fixture = try createV1Fixture(at: url)
+        try withDatabase(at: url) { db in
+            try exec(db, "ALTER TABLE workflow_audit ADD COLUMN old_run_status TEXT")
+            try exec(db, "ALTER TABLE workflow_audit ADD COLUMN new_run_status TEXT")
+            try exec(db, "PRAGMA user_version = 2")
+        }
+        return fixture
+    }
+
+    private static func mutatePayload(at url: URL, table: String, id: UUID, values: [String: String]) throws {
+        try withDatabase(at: url) { db in
+            var stmt: OpaquePointer?
+            let sql = "SELECT payload FROM \(table) WHERE id=?"
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw sqliteError(db) }
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_text(stmt, 1, id.uuidString, -1, SQLITE_TRANSIENT)
+            guard sqlite3_step(stmt) == SQLITE_ROW, let bytes = sqlite3_column_blob(stmt, 0) else { throw sqliteError(db) }
+            let data = Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, 0)))
+            guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw WorkflowError.corruptDatabase("fixture payload is not an object") }
+            for (key, value) in values { object[key] = value }
+            let changed = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            try execute(db, sql: "UPDATE \(table) SET payload=? WHERE id=?", values: [.blob(changed), .text(id.uuidString)])
+        }
+    }
+
+    private static func legacyRowsReadable(at url: URL, fixture: V1Fixture) throws -> Bool {
+        try withDatabase(at: url) { db in
+            try rowCount(db, table: "workflow_project") == 1
+                && rowCount(db, table: "workflow_item") == 1
+                && rowCount(db, table: "workflow_run") == 1
+                && rowCount(db, table: "workflow_checkpoint") == 1
+                && rowCount(db, table: "workflow_audit") == 1
+                && textValue(db, sql: "SELECT title FROM workflow_project WHERE id=?", values: [.text(fixture.project.id.uuidString)]) == fixture.project.title
+                && textValue(db, sql: "SELECT photo_reference FROM workflow_item WHERE id=?", values: [.text(fixture.item.id.uuidString)]) == fixture.item.photo.reference
+                && textValue(db, sql: "SELECT status FROM workflow_run WHERE id=?", values: [.text(fixture.run.id.uuidString)]) == fixture.run.status.rawValue
+        }
+    }
+
+    private static func corruptTableRootPage(at url: URL, table: String) throws {
+        let (pageSize, rootPage): (Int, Int) = try withDatabase(at: url) { db in
+            let size = Int(try integerValue(db, sql: "PRAGMA page_size"))
+            let root = Int(try integerValue(db, sql: "SELECT rootpage FROM sqlite_master WHERE type='table' AND name=?", values: [.text(table)]))
+            return (size, root)
+        }
+        guard rootPage > 1 else { throw WorkflowError.corruptDatabase("fixture table unexpectedly uses page 1") }
+        var data = try Data(contentsOf: url)
+        let offset = (rootPage - 1) * pageSize
+        guard data.indices.contains(offset) else { throw WorkflowError.corruptDatabase("fixture root page is outside the database") }
+        data[offset] = 0xFF
+        try data.write(to: url, options: .atomic)
+    }
+
+    private static func databaseVersion(at url: URL) throws -> Int {
+        try withDatabase(at: url) { Int(try integerValue($0, sql: "PRAGMA user_version")) }
+    }
+
+    private static func columnCount(at url: URL, table: String, column: String) throws -> Int {
+        try withDatabase(at: url) { db in
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &stmt, nil) == SQLITE_OK, let stmt else { throw sqliteError(db) }
+            defer { sqlite3_finalize(stmt) }
+            var count = 0
+            var step = sqlite3_step(stmt)
+            while step == SQLITE_ROW {
+                if let name = sqlite3_column_text(stmt, 1), String(cString: name) == column { count += 1 }
+                step = sqlite3_step(stmt)
+            }
+            guard step == SQLITE_DONE else { throw sqliteError(db) }
+            return count
+        }
+    }
+
+    private static func rowCount(_ db: OpaquePointer, table: String) throws -> Int {
+        Int(try integerValue(db, sql: "SELECT COUNT(*) FROM \(table)"))
+    }
+
+    private static func integerValue(_ db: OpaquePointer, sql: String, values: [SQLiteValue] = []) throws -> Int64 {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw sqliteError(db) }
+        defer { sqlite3_finalize(stmt) }
+        try bind(values, to: stmt)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { throw sqliteError(db) }
+        return sqlite3_column_int64(stmt, 0)
+    }
+
+    private static func textValue(_ db: OpaquePointer, sql: String, values: [SQLiteValue] = []) throws -> String? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw sqliteError(db) }
+        defer { sqlite3_finalize(stmt) }
+        try bind(values, to: stmt)
+        guard sqlite3_step(stmt) == SQLITE_ROW else { throw sqliteError(db) }
+        return sqlite3_column_text(stmt, 0).map { String(cString: $0) }
+    }
+
+    private static func execute(at url: URL, sql: String, values: [SQLiteValue] = []) throws {
+        try withDatabase(at: url) { try execute($0, sql: sql, values: values) }
+    }
+
+    private static func execute(_ db: OpaquePointer, sql: String, values: [SQLiteValue] = []) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw sqliteError(db) }
+        defer { sqlite3_finalize(stmt) }
+        try bind(values, to: stmt)
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw sqliteError(db) }
+    }
+
+    private static func bind(_ values: [SQLiteValue], to stmt: OpaquePointer) throws {
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            let code: Int32
+            switch value {
+            case .text(let text): code = sqlite3_bind_text(stmt, index, text, -1, SQLITE_TRANSIENT)
+            case .integer(let integer): code = sqlite3_bind_int64(stmt, index, integer)
+            case .real(let real): code = sqlite3_bind_double(stmt, index, real)
+            case .blob(let data): code = data.withUnsafeBytes { sqlite3_bind_blob(stmt, index, $0.baseAddress, Int32($0.count), SQLITE_TRANSIENT) }
+            case .null: code = sqlite3_bind_null(stmt, index)
+            }
+            guard code == SQLITE_OK else { throw WorkflowError.sqlite("fixture bind failed: \(code)") }
+        }
+    }
+
+    private static func exec(_ db: OpaquePointer, _ sql: String) throws {
+        var message: UnsafeMutablePointer<CChar>?
+        let code = sqlite3_exec(db, sql, nil, nil, &message)
+        guard code == SQLITE_OK else {
+            let detail = message.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db))
+            sqlite3_free(message)
+            throw WorkflowError.sqlite(detail)
+        }
+    }
+
+    private static func withDatabase<T>(at url: URL, _ body: (OpaquePointer) throws -> T) throws -> T {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil) == SQLITE_OK, let db else {
+            let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open fixture database"
+            sqlite3_close_v2(db)
+            throw WorkflowError.sqlite(message)
+        }
+        defer { sqlite3_close_v2(db) }
+        return try body(db)
+    }
+
+    private static func sqliteError(_ db: OpaquePointer) -> WorkflowError {
+        .sqlite(String(cString: sqlite3_errmsg(db)))
+    }
 }
+
+private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
