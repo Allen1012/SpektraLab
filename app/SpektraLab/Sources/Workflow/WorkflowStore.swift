@@ -7,7 +7,7 @@ actor WorkflowStore {
     static let schema: Int32 = 2
     static func file(in root: URL) -> URL { root.appendingPathComponent("Workflow", isDirectory: true).appendingPathComponent("workflow.sqlite") }
 
-    enum FaultPoint: String, Sendable { case state, audit, checkpoint }
+    enum FaultPoint: String, Sendable { case state, audit, checkpoint, migrationFirstColumn, migrationSecondColumn, migrationVersion }
     let url: URL
     private var db: OpaquePointer?
     private var refusal: WorkflowError?
@@ -71,8 +71,12 @@ actor WorkflowStore {
                       run_id TEXT REFERENCES workflow_run(id) ON DELETE SET NULL, payload BLOB NOT NULL);
                     """)
                 if found == 1 {
-                    try Self.exec(handle, "ALTER TABLE workflow_audit ADD COLUMN old_run_status TEXT; ALTER TABLE workflow_audit ADD COLUMN new_run_status TEXT;")
+                    try Self.exec(handle, "ALTER TABLE workflow_audit ADD COLUMN old_run_status TEXT;")
+                    try fault(.migrationFirstColumn)
+                    try Self.exec(handle, "ALTER TABLE workflow_audit ADD COLUMN new_run_status TEXT;")
+                    try fault(.migrationSecondColumn)
                 }
+                try fault(.migrationVersion)
                 try Self.exec(handle, "PRAGMA user_version = \(Self.schema)")
                 try Self.exec(handle, "COMMIT")
             }
