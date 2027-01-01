@@ -20,7 +20,7 @@ actor WorkflowCoordinator {
     func start(runID: UUID) async throws -> WorkflowRun {
         guard let run = try await store.run(id: runID) else { throw WorkflowError.notFound(runID.uuidString) }
         guard !activeProjects.contains(run.projectID) else { throw WorkflowError.projectBusy(run.projectID) }
-        let started = try await store.setRun(runID, to: .running, reason: "started")
+        let started = try await store.setRun(runID, to: .running, reason: L(shown: "started"))
         activeProjects.insert(started.projectID)
         return started
     }
@@ -31,7 +31,7 @@ actor WorkflowCoordinator {
         let completed = Set(try await store.items(projectID: run.projectID).filter { $0.state == .completed }.map(\.id))
         let prior = try await store.latestCheckpoint(runID: runID)
         try await store.save(.init(runID: runID, sequence: (prior?.sequence ?? 0) + 1, completedItemIDs: completed, payload: payload))
-        _ = try await store.setRun(runID, to: .paused, reason: "paused")
+        _ = try await store.setRun(runID, to: .paused, reason: L(shown: "paused"))
         activeProjects.remove(run.projectID)
     }
 
@@ -39,7 +39,7 @@ actor WorkflowCoordinator {
 
     func cancel(runID: UUID) async throws {
         guard let run = try await store.run(id: runID) else { throw WorkflowError.notFound(runID.uuidString) }
-        _ = try await store.setRun(runID, to: .cancelled, reason: "cancelled")
+        _ = try await store.setRun(runID, to: .cancelled, reason: L(shown: "cancelled"))
         activeProjects.remove(run.projectID)
     }
 
@@ -49,7 +49,7 @@ actor WorkflowCoordinator {
         guard var item = all.first(where: { $0.id == itemID }) else { throw WorkflowError.notFound(itemID.uuidString) }
         guard run.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: run.itemVersions[itemID] ?? -1, actual: expectedVersion) }
         item.state = .completed; item.failure = nil
-        _ = try await store.updateItem(item, expectedVersion: expectedVersion, reason: "item completed")
+        _ = try await store.updateItem(item, expectedVersion: expectedVersion, reason: L(shown: "item completed"))
     }
 
     func fail(runID: UUID, itemID: UUID, expectedVersion: Int, kind: WorkflowFailureKind) async throws {
@@ -58,8 +58,8 @@ actor WorkflowCoordinator {
         guard var item = all.first(where: { $0.id == itemID }) else { throw WorkflowError.notFound(itemID.uuidString) }
         guard run.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: run.itemVersions[itemID] ?? -1, actual: expectedVersion) }
         item.state = .failed; item.failure = kind; item.retryCount += 1
-        _ = try await store.updateItem(item, expectedVersion: expectedVersion, reason: "item failed: \(kind.rawValue)")
-        _ = try await store.setRun(runID, to: .failed, failure: kind, reason: "item failed")
+        _ = try await store.updateItem(item, expectedVersion: expectedVersion, reason: L(shown: "item failed: \(kind.rawValue)"))
+        _ = try await store.setRun(runID, to: .failed, failure: kind, reason: L(shown: "item failed"))
         activeProjects.remove(run.projectID)
     }
 
@@ -79,10 +79,10 @@ actor WorkflowCoordinator {
         if failedOnly {
             for item in items where item.state == .failed {
                 var next = item; next.state = .pending; next.failure = nil
-                _ = try await store.updateItem(next, expectedVersion: item.version, reason: "retry failed item")
+                _ = try await store.updateItem(next, expectedVersion: item.version, reason: L(shown: "retry failed item"))
             }
         }
-        let resumed = try await store.setRun(run.id, to: .running, retry: true, reason: failedOnly ? "retry failed items" : "retry all")
+        let resumed = try await store.setRun(run.id, to: .running, retry: true, reason: failedOnly ? L(shown: "retry failed items") : L(shown: "retry all"))
         activeProjects.insert(resumed.projectID)
         return resumed
     }

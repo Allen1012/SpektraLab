@@ -190,7 +190,7 @@ actor WorkflowStore {
             let versions = Dictionary(uniqueKeysWithValues: try items(projectID: projectID).map { ($0.id, $0.version) })
             let runValue = WorkflowRun(projectID: projectID, operation: operation, inputSnapshot: inputSnapshot, itemVersions: versions, idempotencyKey: idempotencyKey)
             try run(db, "INSERT INTO workflow_run(id,project_id,status,idempotency_key,payload) VALUES(?,?,?,?,?)", [runValue.id.uuidString, projectID.uuidString, runValue.status.rawValue, idempotencyKey, try Self.data(runValue)])
-            try audit(db, projectID: projectID, runID: runValue.id, old: nil, new: nil, reason: "run created: \(operation)", actor: .system)
+            try audit(db, projectID: projectID, runID: runValue.id, old: nil, new: nil, reason: L(shown: "run created: \(operation)"), actor: .system)
             return runValue
         }
     }
@@ -230,7 +230,7 @@ actor WorkflowStore {
             guard let current = try run(id: checkpoint.runID), current.status == .running else { throw WorkflowError.checkpointConflict }
             try fault(.checkpoint)
             try run(db, "INSERT INTO workflow_checkpoint(id,run_id,sequence,payload) VALUES(?,?,?,?)", [checkpoint.id.uuidString, checkpoint.runID.uuidString, checkpoint.sequence, try Self.data(checkpoint)])
-            try audit(db, projectID: current.projectID, runID: current.id, old: nil, new: nil, reason: "checkpoint \(checkpoint.sequence)", actor: .system)
+            try audit(db, projectID: current.projectID, runID: current.id, old: nil, new: nil, reason: L(shown: "checkpoint \(checkpoint.sequence)"), actor: .system)
         }
     }
 
@@ -249,7 +249,7 @@ actor WorkflowStore {
         let db = try database(); var ids: [UUID] = []; var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT id FROM workflow_run WHERE status='running'", -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
         defer { sqlite3_finalize(stmt) }; while sqlite3_step(stmt) == SQLITE_ROW { if let text = sqlite3_column_text(stmt, 0), let id = UUID(uuidString: String(cString: text)) { ids.append(id) } }
-        return try ids.map { try setRun($0, to: .interrupted, reason: "interrupted by restart") }
+        return try ids.map { try setRun($0, to: .interrupted, reason: L(shown: "interrupted by restart")) }
     }
 
     func audits(projectID: UUID) throws -> [WorkflowAuditEntry] {
