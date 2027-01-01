@@ -1,0 +1,265 @@
+//  WorkflowStore.swift — independent SQLite persistence for workflow projects and recoverable runs.
+
+import Foundation
+import SQLite3
+
+actor WorkflowStore {
+    static let schema: Int32 = 1
+    static func file(in root: URL) -> URL { root.appendingPathComponent("Workflow", isDirectory: true).appendingPathComponent("workflow.sqlite") }
+
+    enum FaultPoint: String, Sendable { case state, audit, checkpoint }
+    let url: URL
+    private var db: OpaquePointer?
+    private var refusal: WorkflowError?
+    private var faults = Set<FaultPoint>()
+
+    init(url: URL) { self.url = url }
+    deinit { if let db { sqlite3_close_v2(db) } }
+
+    func injectFailure(_ point: FaultPoint?) { faults = point.map { [$0] } ?? [] }
+
+    private func database() throws -> OpaquePointer {
+        if let db { return db }
+        if let refusal { throw refusal }
+        do { let opened = try open(); db = opened; return opened }
+        catch let error as WorkflowError { refusal = error; throw error }
+    }
+
+    private func open() throws -> OpaquePointer {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            var readOnly: OpaquePointer?
+            guard sqlite3_open_v2(url.path, &readOnly, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let readOnly else {
+                let message = readOnly.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
+                sqlite3_close_v2(readOnly); throw WorkflowError.corruptDatabase(message)
+            }
+            let found = Self.version(readOnly); sqlite3_close_v2(readOnly)
+            if found > Self.schema { throw WorkflowError.newerSchema(found: Int(found), known: Int(Self.schema)) }
+        } else { try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true) }
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK, let handle else {
+            let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "cannot open"
+            sqlite3_close_v2(handle); throw WorkflowError.sqlite(message)
+        }
+        do {
+            sqlite3_busy_timeout(handle, 2000)
+            try Self.exec(handle, "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL")
+            let found = Self.version(handle)
+            if found > Self.schema { throw WorkflowError.newerSchema(found: Int(found), known: Int(Self.schema)) }
+            if found < Self.schema {
+                try Self.exec(handle, "BEGIN IMMEDIATE")
+                try Self.exec(handle, """
+                    CREATE TABLE IF NOT EXISTS workflow_project(
+                      id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, stage TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL);
+                    CREATE TABLE IF NOT EXISTS workflow_item(
+                      id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                      photo_reference TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL,
+                      UNIQUE(project_id, photo_reference));
+                    CREATE TABLE IF NOT EXISTS workflow_run(
+                      id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                      status TEXT NOT NULL, idempotency_key TEXT NOT NULL, payload BLOB NOT NULL,
+                      UNIQUE(project_id, idempotency_key));
+                    CREATE TABLE IF NOT EXISTS workflow_checkpoint(
+                      id TEXT PRIMARY KEY NOT NULL, run_id TEXT NOT NULL REFERENCES workflow_run(id) ON DELETE CASCADE,
+                      sequence INTEGER NOT NULL, payload BLOB NOT NULL, UNIQUE(run_id, sequence));
+                    CREATE TABLE IF NOT EXISTS workflow_audit(
+                      id INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                      run_id TEXT REFERENCES workflow_run(id) ON DELETE SET NULL, old_stage TEXT, new_stage TEXT,
+                      reason TEXT NOT NULL, actor TEXT NOT NULL, created_at REAL NOT NULL);
+                    CREATE TABLE IF NOT EXISTS delivery_manifest(
+                      id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                      run_id TEXT REFERENCES workflow_run(id) ON DELETE SET NULL, payload BLOB NOT NULL);
+                    PRAGMA user_version = 1;
+                    """)
+                try Self.exec(handle, "COMMIT")
+            }
+        } catch { sqlite3_close_v2(handle); throw error }
+        return handle
+    }
+
+    private static func version(_ db: OpaquePointer) -> Int32 {
+        var stmt: OpaquePointer?; defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &stmt, nil) == SQLITE_OK, sqlite3_step(stmt) == SQLITE_ROW else { return -1 }
+        return sqlite3_column_int(stmt, 0)
+    }
+    private static func exec(_ db: OpaquePointer, _ sql: String) throws {
+        var error: UnsafeMutablePointer<CChar>?
+        guard sqlite3_exec(db, sql, nil, nil, &error) == SQLITE_OK else {
+            let message = error.map { String(cString: $0) } ?? String(cString: sqlite3_errmsg(db)); sqlite3_free(error)
+            throw WorkflowError.sqlite(message)
+        }
+    }
+    private func transaction<T>(_ body: (OpaquePointer) throws -> T) throws -> T {
+        let db = try database(); try Self.exec(db, "BEGIN IMMEDIATE")
+        do { let result = try body(db); try Self.exec(db, "COMMIT"); return result }
+        catch { try? Self.exec(db, "ROLLBACK"); throw error }
+    }
+
+    private func fault(_ point: FaultPoint) throws { if faults.contains(point) { throw WorkflowError.injectedFailure(point.rawValue) } }
+    private static func data<T: Encodable>(_ value: T) throws -> Data { try JSONEncoder().encode(value) }
+    private static func decode<T: Decodable>(_ type: T.Type, _ data: Data) throws -> T {
+        do { return try JSONDecoder().decode(T.self, from: data) } catch { throw WorkflowError.corruptDatabase(String(describing: error)) }
+    }
+    private static func blob(_ stmt: OpaquePointer, _ column: Int32) -> Data {
+        guard let bytes = sqlite3_column_blob(stmt, column) else { return Data() }
+        return Data(bytes: bytes, count: Int(sqlite3_column_bytes(stmt, column)))
+    }
+    private func run(_ db: OpaquePointer, _ sql: String, _ values: [Any] = []) throws {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            switch value {
+            case let value as String: sqlite3_bind_text(stmt, index, value, -1, transient)
+            case let value as Int: sqlite3_bind_int64(stmt, index, Int64(value))
+            case let value as Double: sqlite3_bind_double(stmt, index, value)
+            case let value as Data: _ = value.withUnsafeBytes { sqlite3_bind_blob(stmt, index, $0.baseAddress, Int32($0.count), transient) }
+            default: sqlite3_bind_null(stmt, index)
+            }
+        }
+        guard sqlite3_step(stmt) == SQLITE_DONE else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+    }
+    private func one<T>(_ db: OpaquePointer, _ sql: String, _ values: [Any] = [], _ transform: (OpaquePointer) throws -> T) throws -> T? {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, value) in values.enumerated() {
+            let index = Int32(offset + 1)
+            if let value = value as? String { sqlite3_bind_text(stmt, index, value, -1, transient) }
+            else if let value = value as? Int { sqlite3_bind_int64(stmt, index, Int64(value)) }
+        }
+        let step = sqlite3_step(stmt)
+        if step == SQLITE_DONE { return nil }
+        guard step == SQLITE_ROW else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        return try transform(stmt)
+    }
+
+    func create(_ project: WorkflowProject, items: [WorkflowItem], actor: WorkflowActorKind = .user, reason: String = "created") throws -> WorkflowProject {
+        guard project.kind == .event ? project.productKind == nil : project.productKind != nil else { throw WorkflowError.corruptDatabase("project kind and product subtype disagree") }
+        return try transaction { db in
+            try run(db, "INSERT INTO workflow_project(id,title,stage,version,payload) VALUES(?,?,?,?,?)", [project.id.uuidString, project.title, project.stage.rawValue, project.version, try Self.data(project)])
+            for item in items {
+                guard item.projectID == project.id else { throw WorkflowError.corruptDatabase("item belongs to another project") }
+                try run(db, "INSERT INTO workflow_item(id,project_id,photo_reference,state,version,payload) VALUES(?,?,?,?,?,?)", [item.id.uuidString, project.id.uuidString, item.photo.reference, item.state.rawValue, item.version, try Self.data(item)])
+            }
+            try audit(db, projectID: project.id, runID: nil, old: nil, new: .created, reason: reason, actor: actor)
+            return project
+        }
+    }
+
+    func project(_ id: UUID) throws -> WorkflowProject? { try one(try database(), "SELECT payload FROM workflow_project WHERE id=?", [id.uuidString]) { try Self.decode(WorkflowProject.self, Self.blob($0, 0)) } }
+    func projects() throws -> [WorkflowProject] {
+        let db = try database(); var output: [WorkflowProject] = []; var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT payload FROM workflow_project ORDER BY created_at", -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }; while sqlite3_step(stmt) == SQLITE_ROW { output.append(try Self.decode(WorkflowProject.self, Self.blob(stmt, 0))) }; return output
+    }
+    func items(projectID: UUID) throws -> [WorkflowItem] {
+        let db = try database(); var output: [WorkflowItem] = []; var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT payload FROM workflow_item WHERE project_id=? ORDER BY rowid", -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }; sqlite3_bind_text(stmt, 1, projectID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        while sqlite3_step(stmt) == SQLITE_ROW { output.append(try Self.decode(WorkflowItem.self, Self.blob(stmt, 0))) }; return output
+    }
+    func delete(projectID: UUID) throws { try transaction { db in try run(db, "DELETE FROM workflow_project WHERE id=?", [projectID.uuidString]) } }
+
+    func transition(projectID: UUID, expectedVersion: Int, to next: WorkflowStage, actor: WorkflowActorKind, reason: String, runID: UUID? = nil) throws -> WorkflowProject {
+        try transaction { db in
+            guard var project = try one(db, "SELECT payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.decode(WorkflowProject.self, Self.blob($0, 0)) }) else { throw WorkflowError.notFound(projectID.uuidString) }
+            guard project.version == expectedVersion else { throw WorkflowError.versionConflict(expected: expectedVersion, actual: project.version) }
+            try WorkflowStateMachine.permits(project.stage, next, actor: actor)
+            let old = project.stage; project.stage = next; project.version += 1; project.updatedAt = Date()
+            try fault(.state); try run(db, "UPDATE workflow_project SET stage=?,version=?,payload=? WHERE id=?", [project.stage.rawValue, project.version, try Self.data(project), project.id.uuidString])
+            try audit(db, projectID: project.id, runID: runID, old: old, new: next, reason: reason, actor: actor)
+            return project
+        }
+    }
+
+    func createRun(projectID: UUID, operation: String, inputSnapshot: Data, idempotencyKey: String) throws -> WorkflowRun {
+        try transaction { db in
+            if let existing = try one(db, "SELECT payload FROM workflow_run WHERE project_id=? AND idempotency_key=?", [projectID.uuidString, idempotencyKey], { try Self.decode(WorkflowRun.self, Self.blob($0, 0)) }) { return existing }
+            guard try project(projectID) != nil else { throw WorkflowError.notFound(projectID.uuidString) }
+            let versions = Dictionary(uniqueKeysWithValues: try items(projectID: projectID).map { ($0.id, $0.version) })
+            let runValue = WorkflowRun(projectID: projectID, operation: operation, inputSnapshot: inputSnapshot, itemVersions: versions, idempotencyKey: idempotencyKey)
+            try run(db, "INSERT INTO workflow_run(id,project_id,status,idempotency_key,payload) VALUES(?,?,?,?,?)", [runValue.id.uuidString, projectID.uuidString, runValue.status.rawValue, idempotencyKey, try Self.data(runValue)])
+            try audit(db, projectID: projectID, runID: runValue.id, old: nil, new: nil, reason: "run created: \(operation)", actor: .system)
+            return runValue
+        }
+    }
+
+    func run(id: UUID) throws -> WorkflowRun? { try one(try database(), "SELECT payload FROM workflow_run WHERE id=?", [id.uuidString]) { try Self.decode(WorkflowRun.self, Self.blob($0, 0)) } }
+    func latestCheckpoint(runID: UUID) throws -> WorkflowCheckpoint? { try one(try database(), "SELECT payload FROM workflow_checkpoint WHERE run_id=? ORDER BY sequence DESC LIMIT 1", [runID.uuidString]) { try Self.decode(WorkflowCheckpoint.self, Self.blob($0, 0)) } }
+
+    func setRun(_ id: UUID, to next: WorkflowRunStatus, failure: WorkflowFailureKind? = nil, retry: Bool = false, reason: String) throws -> WorkflowRun {
+        try transaction { db in
+            guard var value = try one(db, "SELECT payload FROM workflow_run WHERE id=?", [id.uuidString], { try Self.decode(WorkflowRun.self, Self.blob($0, 0)) }) else { throw WorkflowError.notFound(id.uuidString) }
+            if next == .running {
+                if let other = try one(db, "SELECT id FROM workflow_run WHERE project_id=? AND status='running' AND id<>? LIMIT 1", [value.projectID.uuidString, value.id.uuidString], { String(cString: sqlite3_column_text($0, 0)) }), !other.isEmpty { throw WorkflowError.projectBusy(value.projectID) }
+                let currentItems = try items(projectID: value.projectID)
+                if value.status == .notStarted {
+                    for item in currentItems where value.itemVersions[item.id] != item.version {
+                        throw WorkflowError.versionConflict(expected: value.itemVersions[item.id] ?? -1, actual: item.version)
+                    }
+                } else {
+                    // A pause or a retry is explicit recovery: completed items may have advanced their version.
+                    // Refresh only after their durable states have been read from this transaction's database.
+                    value.itemVersions = Dictionary(uniqueKeysWithValues: currentItems.filter { $0.state != .completed }.map { ($0.id, $0.version) })
+                }
+            }
+            try WorkflowStateMachine.permits(value.status, next)
+            value.status = next; value.failure = failure
+            if retry { value.retryCount += 1 }
+            if next == .running { value.startedAt = value.startedAt ?? Date(); value.endedAt = nil }
+            if [.completed, .failed, .cancelled].contains(next) { value.endedAt = Date() }
+            try fault(.state); try run(db, "UPDATE workflow_run SET status=?,payload=? WHERE id=?", [value.status.rawValue, try Self.data(value), value.id.uuidString])
+            try audit(db, projectID: value.projectID, runID: value.id, old: nil, new: nil, reason: reason, actor: .system)
+            return value
+        }
+    }
+
+    func save(_ checkpoint: WorkflowCheckpoint) throws {
+        try transaction { db in
+            guard let current = try run(id: checkpoint.runID), current.status == .running else { throw WorkflowError.checkpointConflict }
+            try fault(.checkpoint)
+            try run(db, "INSERT INTO workflow_checkpoint(id,run_id,sequence,payload) VALUES(?,?,?,?)", [checkpoint.id.uuidString, checkpoint.runID.uuidString, checkpoint.sequence, try Self.data(checkpoint)])
+            try audit(db, projectID: current.projectID, runID: current.id, old: nil, new: nil, reason: "checkpoint \(checkpoint.sequence)", actor: .system)
+        }
+    }
+
+    func updateItem(_ item: WorkflowItem, expectedVersion: Int, reason: String) throws -> WorkflowItem {
+        try transaction { db in
+            guard var current = try one(db, "SELECT payload FROM workflow_item WHERE id=?", [item.id.uuidString], { try Self.decode(WorkflowItem.self, Self.blob($0, 0)) }) else { throw WorkflowError.notFound(item.id.uuidString) }
+            guard current.version == expectedVersion else { throw WorkflowError.versionConflict(expected: expectedVersion, actual: current.version) }
+            current.state = item.state; current.failure = item.failure; current.retryCount = item.retryCount; current.version += 1; current.updatedAt = Date()
+            try run(db, "UPDATE workflow_item SET state=?,version=?,payload=? WHERE id=?", [current.state.rawValue, current.version, try Self.data(current), current.id.uuidString])
+            try audit(db, projectID: current.projectID, runID: nil, old: nil, new: nil, reason: reason, actor: .system)
+            return current
+        }
+    }
+
+    func recoverInterruptedRuns() throws -> [WorkflowRun] {
+        let db = try database(); var ids: [UUID] = []; var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id FROM workflow_run WHERE status='running'", -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }; while sqlite3_step(stmt) == SQLITE_ROW { if let text = sqlite3_column_text(stmt, 0), let id = UUID(uuidString: String(cString: text)) { ids.append(id) } }
+        return try ids.map { try setRun($0, to: .interrupted, reason: "interrupted by restart") }
+    }
+
+    func audits(projectID: UUID) throws -> [WorkflowAuditEntry] {
+        let db = try database(); var rows: [WorkflowAuditEntry] = []; var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT id,project_id,run_id,old_stage,new_stage,reason,actor,created_at FROM workflow_audit WHERE project_id=? ORDER BY id", -1, &stmt, nil) == SQLITE_OK, let stmt else { throw WorkflowError.sqlite(String(cString: sqlite3_errmsg(db))) }
+        defer { sqlite3_finalize(stmt) }; sqlite3_bind_text(stmt, 1, projectID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let text: (Int32) -> String? = { sqlite3_column_text(stmt, $0).map { String(cString: $0) } }
+            guard let p = text(1).flatMap(UUID.init(uuidString:)) else { throw WorkflowError.corruptDatabase("audit project") }
+            rows.append(.init(id: sqlite3_column_int64(stmt, 0), projectID: p, runID: text(2).flatMap(UUID.init(uuidString:)), oldStage: text(3).flatMap(WorkflowStage.init(rawValue:)), newStage: text(4).flatMap(WorkflowStage.init(rawValue:)), reason: text(5) ?? "", actor: text(6).flatMap(WorkflowActorKind.init(rawValue:)) ?? .system, createdAt: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 7))))
+        }; return rows
+    }
+
+    func save(_ manifest: DeliveryManifest) throws { try transaction { db in try run(db, "INSERT INTO delivery_manifest(id,project_id,run_id,payload) VALUES(?,?,?,?)", [manifest.id.uuidString, manifest.projectID.uuidString, manifest.runID?.uuidString as Any, try Self.data(manifest)]) } }
+
+    private func audit(_ db: OpaquePointer, projectID: UUID, runID: UUID?, old: WorkflowStage?, new: WorkflowStage?, reason: String, actor: WorkflowActorKind) throws {
+        try fault(.audit)
+        try run(db, "INSERT INTO workflow_audit(project_id,run_id,old_stage,new_stage,reason,actor,created_at) VALUES(?,?,?,?,?,?,?)", [projectID.uuidString, runID?.uuidString as Any, old?.rawValue as Any, new?.rawValue as Any, reason, actor.rawValue, Date().timeIntervalSince1970])
+    }
+}
