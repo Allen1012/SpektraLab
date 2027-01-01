@@ -46,6 +46,7 @@ enum WorkflowActorKind: String, Codable, CaseIterable, Sendable {
 enum WorkflowError: Error, Equatable, CustomStringConvertible, Sendable {
     case newerSchema(found: Int, known: Int)
     case corruptDatabase(String)
+    case unsupportedData(String)
     case sqlite(String)
     case notFound(String)
     case invalidTransition(from: WorkflowStage, to: WorkflowStage)
@@ -61,6 +62,7 @@ enum WorkflowError: Error, Equatable, CustomStringConvertible, Sendable {
         switch self {
         case let .newerSchema(found, known): "workflow schema \(found) is newer than this build's \(known)"
         case let .corruptDatabase(message): "workflow database is corrupt: \(message)"
+        case let .unsupportedData(message): "workflow data is unsupported by this build: \(message)"
         case let .sqlite(message): "workflow SQLite: \(message)"
         case let .notFound(value): "workflow record not found: \(value)"
         case let .invalidTransition(from, to): "workflow stage cannot move from \(from.rawValue) to \(to.rawValue)"
@@ -169,6 +171,8 @@ struct WorkflowAuditEntry: Codable, Equatable, Sendable, Identifiable {
     var runID: UUID?
     var oldStage: WorkflowStage?
     var newStage: WorkflowStage?
+    var oldRunStatus: WorkflowRunStatus?
+    var newRunStatus: WorkflowRunStatus?
     var reason: String
     var actor: WorkflowActorKind
     var createdAt: Date

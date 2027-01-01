@@ -45,8 +45,18 @@ struct WorkflowCheck { var passed = 0; var failed = 0
         } catch { check.failure("transitions", error) }
         do {
             let run = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data("input".utf8), idempotencyKey: "once")
-            let duplicate = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data(), idempotencyKey: "once")
-            check.expect(run.id == duplicate.id, "idempotency key returns the original run")
+            let duplicate = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data("input".utf8), idempotencyKey: "once")
+            check.expect(run.id == duplicate.id, "same idempotency key, operation and input returns the original run")
+            do { _ = try await store.createRun(projectID: project.id, operation: "other", inputSnapshot: Data("input".utf8), idempotencyKey: "once"); check.expect(false, "same key with another operation is refused") }
+            catch WorkflowError.idempotencyConflict { check.expect(true, "same key with another operation is refused") }
+            catch { check.failure("idempotency operation", error) }
+            do { _ = try await store.createRun(projectID: project.id, operation: "test", inputSnapshot: Data("other".utf8), idempotencyKey: "once"); check.expect(false, "same key with another input is refused") }
+            catch WorkflowError.idempotencyConflict { check.expect(true, "same key with another input is refused") }
+            catch { check.failure("idempotency input", error) }
+            let otherProject = WorkflowProject(title: "Other", kind: .event, sourceID: "catalog", photoSnapshot: [])
+            _ = try await store.create(otherProject, items: [])
+            let otherRun = try await store.createRun(projectID: otherProject.id, operation: "test", inputSnapshot: Data("input".utf8), idempotencyKey: "once")
+            check.expect(otherRun.id != run.id, "different projects may reuse an idempotency key")
             let coordinator = WorkflowCoordinator(store: store)
             _ = try await coordinator.start(runID: run.id)
             await store.injectFailure(.checkpoint)
