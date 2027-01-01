@@ -204,14 +204,8 @@ actor WorkflowStore {
             if next == .running {
                 if let other = try one(db, "SELECT id FROM workflow_run WHERE project_id=? AND status='running' AND id<>? LIMIT 1", [value.projectID.uuidString, value.id.uuidString], { String(cString: sqlite3_column_text($0, 0)) }), !other.isEmpty { throw WorkflowError.projectBusy(value.projectID) }
                 let currentItems = try items(projectID: value.projectID)
-                if value.status == .notStarted {
-                    for item in currentItems where value.itemVersions[item.id] != item.version {
-                        throw WorkflowError.versionConflict(expected: value.itemVersions[item.id] ?? -1, actual: item.version)
-                    }
-                } else {
-                    // A pause or a retry is explicit recovery: completed items may have advanced their version.
-                    // Refresh only after their durable states have been read from this transaction's database.
-                    value.itemVersions = Dictionary(uniqueKeysWithValues: currentItems.filter { $0.state != .completed }.map { ($0.id, $0.version) })
+                for item in currentItems where value.itemVersions[item.id] != item.version {
+                    throw WorkflowError.versionConflict(expected: value.itemVersions[item.id] ?? -1, actual: item.version)
                 }
             }
             try WorkflowStateMachine.permits(value.status, next)
@@ -242,6 +236,14 @@ actor WorkflowStore {
             try run(db, "UPDATE workflow_item SET state=?,version=?,payload=? WHERE id=?", [current.state.rawValue, current.version, try Self.data(current), current.id.uuidString])
             try audit(db, projectID: current.projectID, runID: nil, old: nil, new: nil, reason: reason, actor: .system)
             return current
+        }
+    }
+
+    func syncRunItemVersion(runID: UUID, itemID: UUID, version: Int) throws {
+        try transaction { db in
+            guard var value = try one(db, "SELECT payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.decode(WorkflowRun.self, Self.blob($0, 0)) }) else { throw WorkflowError.notFound(runID.uuidString) }
+            value.itemVersions[itemID] = version
+            try run(db, "UPDATE workflow_run SET payload=? WHERE id=?", [try Self.data(value), value.id.uuidString])
         }
     }
 

@@ -67,6 +67,15 @@ struct WorkflowCheck { var passed = 0; var failed = 0
             let retry = try await coordinator.retryFailed(runID: run.id)
             check.expect(retry.status == .running && retry.retryCount == 1, "failed items retry through explicit lifecycle")
             try await coordinator.cancel(runID: retry.id)
+            let conflict = try await store.createRun(projectID: project.id, operation: "conflict", inputSnapshot: Data(), idempotencyKey: "conflict")
+            _ = try await coordinator.start(runID: conflict.id)
+            try await coordinator.pause(runID: conflict.id)
+            let external = try await store.items(projectID: project.id).first!
+            var changed = external; changed.state = .cancelled
+            _ = try await store.updateItem(changed, expectedVersion: external.version, reason: "external change")
+            do { _ = try await coordinator.resume(runID: conflict.id); check.expect(false, "resume refuses newer item version") }
+            catch WorkflowError.versionConflict { check.expect(true, "resume refuses newer item version") }
+            catch { check.failure("resume version conflict", error) }
         } catch { check.failure("coordinator", error) }
         do {
             let running = try await store.createRun(projectID: project.id, operation: "restart", inputSnapshot: Data(), idempotencyKey: "restart")
@@ -96,6 +105,12 @@ struct WorkflowCheck { var passed = 0; var failed = 0
             catch WorkflowError.injectedFailure { check.expect(true, "audit fault refused") }
             catch { check.failure("audit fault", error) }
             check.expect(try await store.project(project.id)?.version == before?.version, "failed audit rolls back state update")
+            await store.injectFailure(nil)
+            await store.injectFailure(.state)
+            do { _ = try await store.transition(projectID: project.id, expectedVersion: before!.version, to: .styleReview, actor: .system, reason: "state fault"); check.expect(false, "state fault refused") }
+            catch WorkflowError.injectedFailure { check.expect(true, "state fault refused") }
+            catch { check.failure("state fault", error) }
+            check.expect(try await store.project(project.id)?.version == before?.version, "failed state write preserves project version")
             await store.injectFailure(nil)
             try await store.delete(projectID: project.id)
             check.expect(try await store.project(project.id) == nil, "deleting workflow project leaves only workflow records removed")

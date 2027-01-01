@@ -49,7 +49,8 @@ actor WorkflowCoordinator {
         guard var item = all.first(where: { $0.id == itemID }) else { throw WorkflowError.notFound(itemID.uuidString) }
         guard run.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: run.itemVersions[itemID] ?? -1, actual: expectedVersion) }
         item.state = .completed; item.failure = nil
-        _ = try await store.updateItem(item, expectedVersion: expectedVersion, reason: L(shown: "item completed"))
+        let updated = try await store.updateItem(item, expectedVersion: expectedVersion, reason: L(shown: "item completed"))
+        try await store.syncRunItemVersion(runID: runID, itemID: updated.id, version: updated.version)
     }
 
     func fail(runID: UUID, itemID: UUID, expectedVersion: Int, kind: WorkflowFailureKind) async throws {
@@ -58,7 +59,8 @@ actor WorkflowCoordinator {
         guard var item = all.first(where: { $0.id == itemID }) else { throw WorkflowError.notFound(itemID.uuidString) }
         guard run.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: run.itemVersions[itemID] ?? -1, actual: expectedVersion) }
         item.state = .failed; item.failure = kind; item.retryCount += 1
-        _ = try await store.updateItem(item, expectedVersion: expectedVersion, reason: L(shown: "item failed: \(kind.rawValue)"))
+        let updated = try await store.updateItem(item, expectedVersion: expectedVersion, reason: L(shown: "item failed: \(kind.rawValue)"))
+        try await store.syncRunItemVersion(runID: runID, itemID: updated.id, version: updated.version)
         _ = try await store.setRun(runID, to: .failed, failure: kind, reason: L(shown: "item failed"))
         activeProjects.remove(run.projectID)
     }
@@ -79,7 +81,8 @@ actor WorkflowCoordinator {
         if failedOnly {
             for item in items where item.state == .failed {
                 var next = item; next.state = .pending; next.failure = nil
-                _ = try await store.updateItem(next, expectedVersion: item.version, reason: L(shown: "retry failed item"))
+                let updated = try await store.updateItem(next, expectedVersion: item.version, reason: L(shown: "retry failed item"))
+                try await store.syncRunItemVersion(runID: run.id, itemID: updated.id, version: updated.version)
             }
         }
         let resumed = try await store.setRun(run.id, to: .running, retry: true, reason: failedOnly ? L(shown: "retry failed items") : L(shown: "retry all"))
