@@ -23,6 +23,8 @@ final class AppServices {
     let watermarks: WatermarkStore
     /// Reusable export-only watermark recipes, kept apart from source-picture edits.
     let watermarkRecipes: WatermarkRecipeStore
+    /// Persistent project, task and audit core for the intelligent photography workflow.
+    let workflow: WorkflowService
     /// The app's side of the engine: which one runs, and what a job hands it.
     let darkroom: EngineRouter
     let engine: any DevelopEngine
@@ -126,6 +128,9 @@ final class AppServices {
         // snapshot harness's are a scratch folder of their own, gone with the run.
         watermarks = WatermarkStore(folder: realLibrary && persists ? WatermarkStore.folder(in: ImportService.root) : nil)
         watermarkRecipes = WatermarkRecipeStore(url: realLibrary && persists ? ImportService.root.appendingPathComponent(WatermarkRecipeStore.fileName) : nil)
+        let workflowURL = realLibrary && persists ? WorkflowStore.file(in: ImportService.root)
+            : FileManager.default.temporaryDirectory.appendingPathComponent("SpektraLab-Workflow-\(UUID().uuidString).sqlite")
+        workflow = WorkflowService(url: workflowURL)
         settings = AppSettings(defaults: persists ? defaults : nil)
         // A LibRaw decode that fell back to Core Image's says so in the log (Settings' RAW decoder, `LibRawDecode`).
         LibRawDecode.report = { message, fields in Log.warn(.engine, message, fields) }
@@ -168,6 +173,8 @@ final class AppServices {
         let keepsHistory = realLibrary && persists && !isSnapshot
         history = EditHistoryLine(store: keepsHistory ? SQLiteEditHistoryStore(url: SQLiteEditHistoryStore.file(in: ImportService.root))
                                                       : InMemoryEditHistoryStore())
+        // Recovery never resumes work automatically: interrupted runs wait for explicit user action.
+        Task { await workflow.recoverAfterLaunch() }
         // 镜头校正's lens database and Core Image's verdicts (`LensResolver`): opened on their first ask, off the main
         // thread. A test or a snapshot library keeps none: no database lens is resolved there.
         LensResolver.configure(database: keepsHistory ? LensDatabase(url: LensDatabase.file(in: ImportService.root)) : nil)

@@ -1234,6 +1234,23 @@
    "component": "history"
   },
   {
+   "id": "workflow_core_selftest",
+   "build": [
+    "-O",
+    "-parse-as-library",
+    "-lsqlite3",
+    "-o",
+    "$out/workflow_core_selftest",
+    "$src/Model/Localization.swift",
+    "$src/Workflow/WorkflowModels.swift",
+    "$src/Workflow/WorkflowStore.swift",
+    "$src/Workflow/WorkflowCoordinator.swift",
+    "$here/tools/workflow_core_selftest.swift"
+   ],
+   "run": "\"$out/workflow_core_selftest\"",
+   "component": "workflow"
+  },
+  {
    "id": "history_label_selftest",
    "build": [
     "-O",

@@ -73,7 +73,14 @@ actor WorkflowStore {
                     """)
                 try Self.exec(handle, "COMMIT")
             }
-        } catch { sqlite3_close_v2(handle); throw error }
+        } catch let error as WorkflowError {
+            sqlite3_close_v2(handle)
+            if fm.fileExists(atPath: url.path), case let .sqlite(message) = error { throw WorkflowError.corruptDatabase(message) }
+            throw error
+        } catch {
+            sqlite3_close_v2(handle)
+            throw error
+        }
         return handle
     }
 
