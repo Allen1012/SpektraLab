@@ -37,6 +37,7 @@ final class WorkflowService {
     }
     func startTestRun(projectID: UUID, operation: String, input: Data, idempotencyKey: String) async throws -> WorkflowRun {
         let run = try await store.createRun(projectID: projectID, operation: operation, inputSnapshot: input, idempotencyKey: idempotencyKey)
+        guard run.status == .notStarted else { return run }
         return try await coordinator.start(runID: run.id)
     }
     func pause(runID: UUID, payload: Data = Data()) async throws { try await coordinator.pause(runID: runID, payload: payload) }

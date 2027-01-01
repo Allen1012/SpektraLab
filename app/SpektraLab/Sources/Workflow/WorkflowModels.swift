@@ -5,15 +5,34 @@
 
 import Foundation
 
-enum WorkflowProjectKind: String, Codable, CaseIterable, Sendable {
+/// A persisted string enum that reports future raw values separately from malformed payloads.
+protocol WorkflowPersistedStringEnum: RawRepresentable, Codable where RawValue == String {}
+
+extension WorkflowPersistedStringEnum {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let rawValue = try container.decode(String.self)
+        guard let value = Self(rawValue: rawValue) else {
+            throw WorkflowError.unsupportedData(type: String(describing: Self.self), rawValue: rawValue)
+        }
+        self = value
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+}
+
+enum WorkflowProjectKind: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case event, product
 }
 
-enum WorkflowProductKind: String, Codable, CaseIterable, Sendable {
+enum WorkflowProductKind: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case standardProduct, creativeStillLife, food
 }
 
-enum WorkflowStage: String, Codable, CaseIterable, Sendable {
+enum WorkflowStage: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case created, imported, cullingReady, cullingReview, selectionConfirmed, styleReview
     case batchReady, batchProcessing, exceptionReview, exportReview, exporting, delivered
 
@@ -25,28 +44,28 @@ enum WorkflowStage: String, Codable, CaseIterable, Sendable {
     }
 }
 
-enum WorkflowRunStatus: String, Codable, CaseIterable, Sendable {
+enum WorkflowRunStatus: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case notStarted, running, awaitingApproval, paused, completed, failed, cancelled, interrupted
     var isActive: Bool { self == .running }
     var isRecoverable: Bool { self == .paused || self == .interrupted || self == .failed }
 }
 
-enum WorkflowItemState: String, Codable, CaseIterable, Sendable {
+enum WorkflowItemState: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case pending, running, completed, failed, cancelled
 }
 
-enum WorkflowFailureKind: String, Codable, CaseIterable, Sendable {
+enum WorkflowFailureKind: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case sourceUnavailable, versionConflict, stepFailed, storage, cancelled, unknown
 }
 
-enum WorkflowActorKind: String, Codable, CaseIterable, Sendable {
+enum WorkflowActorKind: String, WorkflowPersistedStringEnum, CaseIterable, Sendable {
     case user, agent, system
 }
 
 enum WorkflowError: Error, Equatable, CustomStringConvertible, Sendable {
     case newerSchema(found: Int, known: Int)
     case corruptDatabase(String)
-    case unsupportedData(String)
+    case unsupportedData(type: String, rawValue: String)
     case sqlite(String)
     case notFound(String)
     case invalidTransition(from: WorkflowStage, to: WorkflowStage)
@@ -62,7 +81,7 @@ enum WorkflowError: Error, Equatable, CustomStringConvertible, Sendable {
         switch self {
         case let .newerSchema(found, known): "workflow schema \(found) is newer than this build's \(known)"
         case let .corruptDatabase(message): "workflow database is corrupt: \(message)"
-        case let .unsupportedData(message): "workflow data is unsupported by this build: \(message)"
+        case let .unsupportedData(type, rawValue): "workflow data contains unsupported \(type) raw value: \(rawValue)"
         case let .sqlite(message): "workflow SQLite: \(message)"
         case let .notFound(value): "workflow record not found: \(value)"
         case let .invalidTransition(from, to): "workflow stage cannot move from \(from.rawValue) to \(to.rawValue)"
