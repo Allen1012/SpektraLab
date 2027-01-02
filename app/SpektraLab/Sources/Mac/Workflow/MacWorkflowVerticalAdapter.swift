@@ -92,7 +92,7 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         if rows.count == 1 {
             let resolved = preset.batchClip(selected: preset.applicableClip.groups)
             guard !resolved.loading, !resolved.clip.groups.isEmpty, resolved.clip.missingMaterialsLine == nil else {
-                throw Error.batchReviewFailed(resolved.clip.missingMaterialsLine ?? "The combination is not ready")
+                throw Error.batchReviewFailed(resolved.clip.missingMaterialsLine ?? L(shown: "编辑组合尚未准备完成。"))
             }
             let frames = try await model.macLibrary.frames(forRows: rows)
             guard let frame = frames[rows[0].id] else { throw Error.unavailablePhotos([rows[0].fileName]) }

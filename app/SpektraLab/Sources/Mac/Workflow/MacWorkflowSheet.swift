@@ -158,7 +158,7 @@ struct MacWorkflowSheet: View {
                 Picker(L(shown: "导出配方"), selection: $recipeID) {
                     Text(L(shown: "选择导出配方")).tag(UUID?.none)
                     ForEach(model.recipes.recipes.filter { $0.destination == .files }) { recipe in
-                        Text(recipe.title ?? recipe.format.rawValue).tag(Optional(recipe.id))
+                        Text(recipe.title ?? recipe.format.title).tag(Optional(recipe.id))
                     }
                 }
                 HStack {
@@ -205,22 +205,7 @@ struct MacWorkflowSheet: View {
     private var orderedGroupKeys: [String] { Array(Set(cullingRecords.map(\.groupKey))).sorted() }
     private func groupNumber(_ key: String) -> Int { (orderedGroupKeys.firstIndex(of: key) ?? 0) + 1 }
 
-    private func stageTitle(_ stage: WorkflowStage) -> String {
-        switch stage {
-        case .created: L(shown: "已创建")
-        case .imported: L(shown: "已导入")
-        case .cullingReady: L(shown: "待分析选片")
-        case .cullingReview: L(shown: "选片复核")
-        case .selectionConfirmed: L(shown: "已确认选片")
-        case .styleReview: L(shown: "风格确认")
-        case .batchReady: L(shown: "待批量修图")
-        case .batchProcessing: L(shown: "批量修图中")
-        case .exceptionReview: L(shown: "异常复核")
-        case .exportReview: L(shown: "待确认导出")
-        case .exporting: L(shown: "导出中")
-        case .delivered: L(shown: "已交付")
-        }
-    }
+    private func stageTitle(_ stage: WorkflowStage) -> String { stage.shownTitle }
 
     private func suggestionTitle(_ suggestion: WorkflowCullingSuggestion) -> String {
         switch suggestion {

@@ -36,6 +36,23 @@ enum WorkflowStage: String, WorkflowPersistedStringEnum, CaseIterable, Sendable 
     case created, imported, cullingReady, cullingReview, selectionConfirmed, styleReview
     case batchReady, batchProcessing, exceptionReview, exportReview, exporting, delivered
 
+    var shownTitle: String {
+        switch self {
+        case .created: L(shown: "已创建")
+        case .imported: L(shown: "已导入")
+        case .cullingReady: L(shown: "待分析选片")
+        case .cullingReview: L(shown: "选片复核")
+        case .selectionConfirmed: L(shown: "已确认选片")
+        case .styleReview: L(shown: "风格确认")
+        case .batchReady: L(shown: "待批量修图")
+        case .batchProcessing: L(shown: "批量修图中")
+        case .exceptionReview: L(shown: "异常复核")
+        case .exportReview: L(shown: "待确认导出")
+        case .exporting: L(shown: "导出中")
+        case .delivered: L(shown: "已交付")
+        }
+    }
+
     var requiresHumanConfirmation: Bool {
         switch self {
         case .selectionConfirmed, .batchReady, .exporting: true

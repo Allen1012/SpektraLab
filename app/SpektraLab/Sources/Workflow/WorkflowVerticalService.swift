@@ -56,7 +56,7 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
         case .insufficientPhotos(let minimum): L(shown: "此工作流至少需要选择 \(minimum) 张照片。")
         case .wrongProjectKind: L(shown: "此项目使用了其他工作流模板。")
         case .invalidTemplate: L(shown: "产品工作流必须选择产品子模板，活动工作流不能选择产品子模板。")
-        case .wrongStage(let expected, let actual): L(shown: "当前工作流阶段为 \(actual.rawValue)，需要阶段为 \(expected.rawValue)。")
+        case .wrongStage(let expected, let actual): L(shown: "当前工作流阶段为“\(actual.shownTitle)”，需要阶段为“\(expected.shownTitle)”。")
         case .deliveryFailed(let failures): L(shown: "部分文件未能交付：\(failures.joined(separator: "；"))")
         case .cullingIncomplete: L(shown: "请确认每张照片，并确保每组至少有一张设为“保留”。")
         case .terminationFailed(let primary, let persistence):
