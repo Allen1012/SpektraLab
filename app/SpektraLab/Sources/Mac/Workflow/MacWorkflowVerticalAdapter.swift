@@ -16,14 +16,14 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
 
         var errorDescription: String? {
             switch self {
-            case .invalidReference: L(shown: "The workflow photo reference could not be read.")
-            case .sourceChanged: L(shown: "Open the project's library source and try again.")
-            case .unavailablePhotos(let names): L(shown: "Some workflow photographs are unavailable: \(names.joined(separator: ", "))")
-            case .presetMissing: L(shown: "The approved edit combination is no longer available.")
+            case .invalidReference: L(shown: "无法读取工作流中的照片引用。")
+            case .sourceChanged: L(shown: "请先打开此项目对应的图库来源，然后重试。")
+            case .unavailablePhotos(let names): L(shown: "部分工作流照片不可用：\(names.joined(separator: "、"))")
+            case .presetMissing: L(shown: "已确认的编辑组合已不可用。")
             case .batchReviewFailed(let reason): reason
-            case .recipeMissing: L(shown: "The approved export recipe is no longer available.")
-            case .recipeNotFileDestination: L(shown: "Choose an export recipe that saves to files.")
-            case .exportRefused: L(shown: "Export is busy or the selected photographs cannot be exported.")
+            case .recipeMissing: L(shown: "已确认的导出配方已不可用。")
+            case .recipeNotFileDestination: L(shown: "请选择保存到文件的导出配方。")
+            case .exportRefused: L(shown: "导出正在进行，或所选照片暂时无法导出。")
             }
         }
     }

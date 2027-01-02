@@ -47,13 +47,13 @@ struct MacWorkflowSheet: View {
             }
             .padding(20)
             .frame(minWidth: 620, minHeight: 520)
-            .navigationTitle(Text(L(shown: "Workflow Project")))
+            .navigationTitle(Text(L(shown: "智能摄影工作流")))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     if busy, operationKind == .export {
-                        Button(L(shown: "Stop"), role: .destructive) { operationTask?.cancel() }
+                        Button(L(shown: "停止"), role: .destructive) { operationTask?.cancel() }
                     } else if busy {
-                        Button(L(shown: "Working…")) {}.disabled(true)
+                        Button(L(shown: "处理中…")) {}.disabled(true)
                     } else {
                         Button(L("Cancel")) { dismiss() }
                     }
@@ -67,31 +67,31 @@ struct MacWorkflowSheet: View {
 
     private var createBody: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L(shown: "Create a workflow from the selected photographs."))
-            Picker(L(shown: "Workflow Template"), selection: $projectKind) {
-                Text(L(shown: "Event Coverage")).tag(WorkflowProjectKind.event)
-                Text(L(shown: "Product Photography")).tag(WorkflowProjectKind.product)
+            Text(L(shown: "使用当前选中的照片创建工作流项目。"))
+            Picker(L(shown: "工作流模板"), selection: $projectKind) {
+                Text(L(shown: "活动跟拍")).tag(WorkflowProjectKind.event)
+                Text(L(shown: "产品拍摄")).tag(WorkflowProjectKind.product)
             }
             .pickerStyle(.segmented)
             if projectKind == .product {
-                Picker(L(shown: "Product Template"), selection: $productKind) {
-                    Text(L(shown: "Standard Product")).tag(WorkflowProductKind.standardProduct)
-                    Text(L(shown: "Creative Still Life")).tag(WorkflowProductKind.creativeStillLife)
-                    Text(L(shown: "Food")).tag(WorkflowProductKind.food)
+                Picker(L(shown: "产品拍摄模板"), selection: $productKind) {
+                    Text(L(shown: "标准商品")).tag(WorkflowProductKind.standardProduct)
+                    Text(L(shown: "创意静物")).tag(WorkflowProductKind.creativeStillLife)
+                    Text(L(shown: "美食")).tag(WorkflowProductKind.food)
                 }
             }
-            TextField(L(shown: "Project Name"), text: $title)
+            TextField(L(shown: "项目名称"), text: $title)
                 .textFieldStyle(.roundedBorder)
             photoList(selection.rows.map { row in
                 WorkflowPhotoSnapshot(reference: row.fileName, sourceFingerprint: row.url.path,
                                       capturedAt: row.captureDate, metadata: ["fileName": row.fileName])
             })
-            Button(L(shown: "Create Project")) { perform(createProject) }
+            Button(L(shown: "创建项目")) { perform(createProject) }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selection.rows.count < 2)
             if !existingProjects.isEmpty {
                 Divider()
-                Text(L(shown: "Continue a Workflow Project")).font(.headline)
+                Text(L(shown: "继续未完成的工作流项目")).font(.headline)
                 ForEach(existingProjects) { existing in
                     Button {
                         perform { try await openProject(existing.id) }
@@ -99,7 +99,7 @@ struct MacWorkflowSheet: View {
                         HStack {
                             Text(existing.title)
                             Spacer()
-                            Text(existing.stage.rawValue).foregroundStyle(.secondary)
+                            Text(stageTitle(existing.stage)).foregroundStyle(.secondary)
                         }
                     }
                     .buttonStyle(.plain)
@@ -111,75 +111,78 @@ struct MacWorkflowSheet: View {
     @ViewBuilder
     private func projectBody(_ value: WorkflowProject) -> some View {
         Text(value.title).font(.title2.bold())
-        Text(L(shown: "Stage: \(value.stage.rawValue)"))
+        Text(L(shown: "当前阶段：\(stageTitle(value.stage))"))
             .font(.caption).foregroundStyle(.secondary)
         photoList(value.photoSnapshot)
         Divider()
         switch value.stage {
         case .created:
             if cullingRecords.isEmpty {
-                Text(L(shown: "Analyze the frozen photographs before confirming the selection."))
-                Button(L(shown: "Analyze Selection")) { perform(analyzeSelection) }
+                Text(L(shown: "先分析项目照片，再逐张确认保留、待复核或淘汰。"))
+                Button(L(shown: "分析选片")) { perform(analyzeSelection) }
                     .buttonStyle(.borderedProminent).disabled(busy)
             } else {
                 cullingReview
+                if let selectionProblem {
+                    Text(selectionProblem).font(.footnote).foregroundStyle(.orange)
+                }
                 HStack {
-                    Button(L(shown: "Accept Suggestions")) { perform(acceptSuggestions) }
-                    Button(L(shown: "Confirm Selection")) { perform(confirmSelection) }
+                    Button(L(shown: "接受系统建议")) { perform(acceptSuggestions) }
+                    Button(L(shown: "确认选片")) { perform(confirmSelection) }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!selectionReady || busy)
+                        .disabled(busy)
                 }
             }
         case .selectionConfirmed, .batchProcessing:
             if value.stage == .selectionConfirmed {
                 Picker(L("Edit Combinations"), selection: $presetID) {
-                    Text(L(shown: "Choose a combination")).tag(UUID?.none)
+                    Text(L(shown: "选择编辑组合")).tag(UUID?.none)
                     ForEach(availablePresets) { preset in Text(preset.name).tag(Optional(preset.id)) }
                 }
-                Menu(L(shown: "Assign Combination to This Template")) {
+                Menu(L(shown: "将编辑组合分配给当前模板")) {
                     ForEach(model.presets.presets) { preset in
                         Button(preset.name) { perform { try await assignCombination(preset.id) } }
                     }
                 }
             } else {
-                Text(L(shown: "Retry uses the combination snapshot approved for the failed run."))
+                Text(L(shown: "重试会继续使用上次已确认的编辑组合。"))
                     .font(.footnote).foregroundStyle(.secondary)
             }
-            Button(value.stage == .batchProcessing ? L(shown: "Retry Combination") : L(shown: "Apply Combination")) {
+            Button(value.stage == .batchProcessing ? L(shown: "重试批量修图") : L(shown: "应用编辑组合")) {
                 perform(.atomicEdit, applyCombination)
             }
             .buttonStyle(.borderedProminent)
             .disabled(busy || (value.stage == .selectionConfirmed && presetID == nil))
         case .exportReview, .exporting:
             if value.stage == .exportReview {
-                Picker(L(shown: "Export Recipe"), selection: $recipeID) {
-                    Text(L(shown: "Choose an export recipe")).tag(UUID?.none)
+                Picker(L(shown: "导出配方"), selection: $recipeID) {
+                    Text(L(shown: "选择导出配方")).tag(UUID?.none)
                     ForEach(model.recipes.recipes.filter { $0.destination == .files }) { recipe in
                         Text(recipe.title ?? recipe.format.rawValue).tag(Optional(recipe.id))
                     }
                 }
                 HStack {
                     Button(L("Choose Folder…")) { perform(chooseFolder) }
-                    Text(folder?.path ?? L(shown: "No folder selected"))
+                    Text(folder?.path ?? L(shown: "尚未选择导出目录"))
                         .lineLimit(1).truncationMode(.middle).font(.caption)
                 }
             } else {
-                Text(L(shown: "Retry uses the export recipe and folder approved for the failed run."))
+                Text(L(shown: "重试会继续使用上次已确认的导出配方和目录。"))
                     .font(.footnote).foregroundStyle(.secondary)
-                Text(folder?.path ?? L(shown: "Loading approved folder…"))
+                Text(folder?.path ?? L(shown: "正在读取已确认的导出目录…"))
                     .lineLimit(1).truncationMode(.middle).font(.caption)
             }
-            Button(value.stage == .exporting ? L(shown: "Retry Export") : L("Export")) { perform(.export, exportProject) }
+            Button(value.stage == .exporting ? L(shown: "重试导出") : L("Export")) { perform(.export, exportProject) }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy || recipeID == nil || folder == nil)
             if !manifests.isEmpty { deliveryList }
         case .delivered:
-            Text(L(shown: "Delivered")).font(.headline)
+            Text(L(shown: "已交付")).font(.headline)
             deliveryList
             Button(L("Done")) { dismiss() }.buttonStyle(.borderedProminent)
         default:
             ProgressView().controlSize(.small)
-            Text(L(shown: "This minimal workflow is processing its current step."))
+            Text(L(shown: "工作流正在处理当前步骤。"))
         }
     }
 
@@ -189,27 +192,93 @@ struct MacWorkflowSheet: View {
             .allSatisfy { group in group.contains { $0.decision == .keep } }
     }
 
+    private var selectionProblem: String? {
+        guard !cullingRecords.isEmpty else { return L(shown: "请先点击“分析选片”。") }
+        let undecided = cullingRecords.filter { $0.decision == nil }.count
+        if undecided > 0 { return L(shown: "还有 \(undecided) 张照片未确认，请选择保留、待复核或淘汰。") }
+        let missing = Dictionary(grouping: cullingRecords, by: \.groupKey).values
+            .filter { group in !group.contains { $0.decision == .keep } }.count
+        if missing > 0 { return L(shown: "还有 \(missing) 组没有保留照片，请把每组至少一张设为“保留”。") }
+        return nil
+    }
+
+    private var orderedGroupKeys: [String] { Array(Set(cullingRecords.map(\.groupKey))).sorted() }
+    private func groupNumber(_ key: String) -> Int { (orderedGroupKeys.firstIndex(of: key) ?? 0) + 1 }
+
+    private func stageTitle(_ stage: WorkflowStage) -> String {
+        switch stage {
+        case .created: L(shown: "已创建")
+        case .imported: L(shown: "已导入")
+        case .cullingReady: L(shown: "待分析选片")
+        case .cullingReview: L(shown: "选片复核")
+        case .selectionConfirmed: L(shown: "已确认选片")
+        case .styleReview: L(shown: "风格确认")
+        case .batchReady: L(shown: "待批量修图")
+        case .batchProcessing: L(shown: "批量修图中")
+        case .exceptionReview: L(shown: "异常复核")
+        case .exportReview: L(shown: "待确认导出")
+        case .exporting: L(shown: "导出中")
+        case .delivered: L(shown: "已交付")
+        }
+    }
+
+    private func suggestionTitle(_ suggestion: WorkflowCullingSuggestion) -> String {
+        switch suggestion {
+        case .keep: L(shown: "建议保留")
+        case .review: L(shown: "建议人工复核")
+        case .suggestReject: L(shown: "建议淘汰")
+        }
+    }
+
+    private func reasonTitle(_ reason: WorkflowCullingReason) -> String {
+        switch reason {
+        case .groupRepresentative: L(shown: "本组代表照片")
+        case .existingHighRating: L(shown: "已有较高星级")
+        case .severeExposure: L(shown: "曝光严重异常")
+        case .unreadableSource: L(shown: "原文件不可读")
+        case .duplicateSequence: L(shown: "同组相似候选")
+        case .missingCaptureTime: L(shown: "缺少拍摄时间")
+        case .productRepresentative: L(shown: "产品组代表照片")
+        case .missingProductCode: L(shown: "缺少产品编号")
+        case .colourConsistencyRisk: L(shown: "颜色一致性需检查")
+        case .highlightRisk: L(shown: "高光需检查")
+        case .backgroundRisk: L(shown: "背景需检查")
+        case .foodColourRisk: L(shown: "食物颜色需检查")
+        case .foodTextureRisk: L(shown: "食物质感需检查")
+        }
+    }
+
+    private func decisionButton(_ title: String, decision: WorkflowCullingDecision,
+                                record: WorkflowCullingRecord) -> some View {
+        Button(title) { perform { try await decide(record, decision) } }
+            .buttonStyle(.bordered)
+            .tint(record.decision == decision ? .orange : .gray)
+            .disabled(busy)
+    }
+
     private var cullingReview: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L(shown: "Selection Review")).font(.headline)
+            Text(L(shown: "选片复核")).font(.headline)
             ForEach(cullingRecords.sorted { ($0.groupKey, $0.position) < ($1.groupKey, $1.position) }) { record in
                 let item = workflowItems.first { $0.id == record.itemID }
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item?.photo.metadata["fileName"] ?? item?.photo.reference ?? record.itemID.uuidString)
                             .lineLimit(1)
-                        Text(L(shown: "Group \(record.groupKey) · Suggested \(record.suggestion.rawValue) · \(record.reasons.map(\.rawValue).joined(separator: ", "))"))
+                        Text(L(shown: "第 \(groupNumber(record.groupKey)) 组 · 系统建议：\(suggestionTitle(record.suggestion))"))
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text(record.reasons.map(reasonTitle).joined(separator: "、"))
                             .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Spacer()
-                    Menu(record.decision?.rawValue ?? L(shown: "Not Reviewed")) {
-                        Button(L(shown: "Keep")) { perform { try await decide(record, .keep) } }
-                        Button(L(shown: "Review")) { perform { try await decide(record, .review) } }
-                        Button(L(shown: "Reject")) { perform { try await decide(record, .reject) } }
-                        if record.decision != nil {
-                            Divider()
-                            Button(L(shown: "Restore Suggestion")) { perform { try await restoreSuggestion(record) } }
-                        }
+                    HStack(spacing: 6) {
+                        decisionButton(L(shown: "保留"), decision: .keep, record: record)
+                        decisionButton(L(shown: "待复核"), decision: .review, record: record)
+                        decisionButton(L(shown: "淘汰"), decision: .reject, record: record)
+                    }
+                    if record.decision != nil {
+                        Button(L(shown: "恢复建议")) { perform { try await restoreSuggestion(record) } }
+                            .buttonStyle(.plain).font(.caption)
                     }
                 }
                 Divider()
@@ -231,7 +300,7 @@ struct MacWorkflowSheet: View {
     private var deliveryList: some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(manifests, id: \.id) { manifest in
-                Text(L(shown: "\(manifest.files.count) files · \(manifest.failures.count) failures"))
+                Text(L(shown: "已输出 \(manifest.files.count) 个文件，失败 \(manifest.failures.count) 个"))
                     .font(.caption)
             }
         }
@@ -249,7 +318,7 @@ struct MacWorkflowSheet: View {
         operationTask = Task { @MainActor in
             defer { busy = false; operationKind = nil; operationTask = nil }
             do { try await operation() }
-            catch is CancellationError { error = L(shown: "Cancelled") }
+            catch is CancellationError { error = L(shown: "已取消") }
             catch { self.error = error.localizedDescription }
             if let id = project?.id { await reloadProject(id) }
             await loadExistingProjects()

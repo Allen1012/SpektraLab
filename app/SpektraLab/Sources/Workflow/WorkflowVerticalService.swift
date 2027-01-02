@@ -52,15 +52,15 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .emptyProject: L(shown: "Choose photographs before creating a workflow project.")
-        case .insufficientPhotos(let minimum): L(shown: "Choose at least \(minimum) photographs for this workflow.")
-        case .wrongProjectKind: L(shown: "This workflow project uses another template.")
-        case .invalidTemplate: L(shown: "Choose a product subtype only for a product workflow.")
-        case .wrongStage(let expected, let actual): L(shown: "Workflow stage is \(actual.rawValue), expected \(expected.rawValue).")
-        case .deliveryFailed(let failures): L(shown: "Some files were not delivered: \(failures.joined(separator: "; "))")
-        case .cullingIncomplete: L(shown: "Review every photograph and keep at least one candidate in each group.")
+        case .emptyProject: L(shown: "请先选择照片再创建工作流项目。")
+        case .insufficientPhotos(let minimum): L(shown: "此工作流至少需要选择 \(minimum) 张照片。")
+        case .wrongProjectKind: L(shown: "此项目使用了其他工作流模板。")
+        case .invalidTemplate: L(shown: "产品工作流必须选择产品子模板，活动工作流不能选择产品子模板。")
+        case .wrongStage(let expected, let actual): L(shown: "当前工作流阶段为 \(actual.rawValue)，需要阶段为 \(expected.rawValue)。")
+        case .deliveryFailed(let failures): L(shown: "部分文件未能交付：\(failures.joined(separator: "；"))")
+        case .cullingIncomplete: L(shown: "请确认每张照片，并确保每组至少有一张设为“保留”。")
         case .terminationFailed(let primary, let persistence):
-            L(shown: "The operation failed (\(primary)) and its workflow state could not be saved (\(persistence)).")
+            L(shown: "操作失败（\(primary)），同时工作流状态保存失败（\(persistence)）。")
         }
     }
 }
@@ -111,10 +111,10 @@ final class WorkflowVerticalService {
             throw WorkflowVerticalError.cullingIncomplete
         }
         return try await workflow.advance(projectID: project.id, expectedVersion: project.version, steps: [
-            .init(stage: .imported, actor: .system, reason: L(shown: "project photos linked")),
-            .init(stage: .cullingReady, actor: .system, reason: L(shown: "manual selection ready")),
-            .init(stage: .cullingReview, actor: .system, reason: L(shown: "manual selection reviewed")),
-            .init(stage: .selectionConfirmed, actor: .user, reason: L(shown: "photographer confirmed selection"))
+            .init(stage: .imported, actor: .system, reason: L(shown: "已关联项目照片")),
+            .init(stage: .cullingReady, actor: .system, reason: L(shown: "选片分析已准备")),
+            .init(stage: .cullingReview, actor: .system, reason: L(shown: "选片复核已完成")),
+            .init(stage: .selectionConfirmed, actor: .user, reason: L(shown: "摄影师已确认选片"))
         ], confirmedPhotoReferences: keptReferences)
     }
 
@@ -161,9 +161,9 @@ final class WorkflowVerticalService {
             let begun = try await workflow.beginApprovedRun(
                 projectID: project.id, expectedProjectVersion: project.version,
                 steps: [
-                    .init(stage: .styleReview, actor: .system, reason: L(shown: "combination selected")),
-                    .init(stage: .batchReady, actor: .user, reason: L(shown: "photographer approved combination")),
-                    .init(stage: .batchProcessing, actor: .system, reason: L(shown: "batch edit started"))
+                    .init(stage: .styleReview, actor: .system, reason: L(shown: "已选择编辑组合")),
+                    .init(stage: .batchReady, actor: .user, reason: L(shown: "摄影师已确认编辑组合")),
+                    .init(stage: .batchProcessing, actor: .system, reason: L(shown: "批量修图已开始"))
                 ],
                 operation: "apply-combination", input: input,
                 idempotencyKey: "apply-combination-\(Self.fingerprint(input))",
@@ -185,7 +185,7 @@ final class WorkflowVerticalService {
             throw CancellationError()
         } catch {
             let primary = error
-            do { try await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "batch edit failed")) }
+            do { try await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "批量修图失败")) }
             catch {
                 throw WorkflowVerticalError.terminationFailed(primary: primary.localizedDescription,
                                                              persistence: error.localizedDescription)
@@ -228,7 +228,7 @@ final class WorkflowVerticalService {
                 destinationPath: destination.path))
             let begun = try await workflow.beginApprovedRun(
                 projectID: project.id, expectedProjectVersion: project.version,
-                steps: [.init(stage: .exporting, actor: .user, reason: L(shown: "photographer confirmed export"))],
+                steps: [.init(stage: .exporting, actor: .user, reason: L(shown: "摄影师已确认导出"))],
                 operation: "export", input: input,
                 idempotencyKey: "export-\(Self.fingerprint(input))",
                 itemIDs: scope.itemIDs)
@@ -255,7 +255,7 @@ final class WorkflowVerticalService {
             throw CancellationError()
         } catch {
             let primary = error
-            do { try await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "export failed")) }
+            do { try await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "导出失败")) }
             catch {
                 throw WorkflowVerticalError.terminationFailed(primary: primary.localizedDescription,
                                                              persistence: error.localizedDescription)

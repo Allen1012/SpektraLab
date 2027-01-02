@@ -408,7 +408,7 @@ struct MacLibraryGrid: View {
                 Button {
                     MacLibraryActions.shared.workflowSelection = WorkflowProjectSelection(rows: chosen, revision: store.sourceRevision)
                 } label: {
-                    Label(L(shown: "Create Workflow Project…"), systemImage: "point.3.connected.trianglepath.dotted")
+                    Label(L(shown: "创建智能摄影工作流…"), systemImage: "point.3.connected.trianglepath.dotted")
                 }
                 .disabled(chosen.count < 2 || store.adjustmentHistory.busy || MacBatchDevelop.shared.isRunning || MacExportRun.shared.isRunning)
                 let picked = browser.picked(in: rows)
