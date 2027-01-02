@@ -114,15 +114,22 @@ struct MacWorkflowSheet: View {
             .buttonStyle(.borderedProminent)
             .disabled(busy || (value.stage == .selectionConfirmed && presetID == nil))
         case .exportReview, .exporting:
-            Picker(L(shown: "Export Recipe"), selection: $recipeID) {
-                Text(L(shown: "Choose an export recipe")).tag(UUID?.none)
-                ForEach(model.recipes.recipes.filter { $0.destination == .files }) { recipe in
-                    Text(recipe.title ?? recipe.format.rawValue).tag(Optional(recipe.id))
+            if value.stage == .exportReview {
+                Picker(L(shown: "Export Recipe"), selection: $recipeID) {
+                    Text(L(shown: "Choose an export recipe")).tag(UUID?.none)
+                    ForEach(model.recipes.recipes.filter { $0.destination == .files }) { recipe in
+                        Text(recipe.title ?? recipe.format.rawValue).tag(Optional(recipe.id))
+                    }
                 }
-            }
-            HStack {
-                Button(L("Choose Folder…")) { perform(chooseFolder) }
-                Text(folder?.path ?? L(shown: "No folder selected"))
+                HStack {
+                    Button(L("Choose Folder…")) { perform(chooseFolder) }
+                    Text(folder?.path ?? L(shown: "No folder selected"))
+                        .lineLimit(1).truncationMode(.middle).font(.caption)
+                }
+            } else {
+                Text(L(shown: "Retry uses the export recipe and folder approved for the failed run."))
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text(folder?.path ?? L(shown: "Loading approved folder…"))
                     .lineLimit(1).truncationMode(.middle).font(.caption)
             }
             Button(value.stage == .exporting ? L(shown: "Retry Export") : L("Export")) { perform(.export, exportProject) }
@@ -187,15 +194,22 @@ struct MacWorkflowSheet: View {
 
     @MainActor
     private func reloadProject(_ id: UUID) async {
-        if let current = try? await model.workflow.project(id) { project = current }
+        if let current = try? await model.workflow.project(id) {
+            project = current
+            if current.stage == .exporting,
+               let approved = try? await vertical.approvedExport(projectID: id),
+               let recipe = try? JSONDecoder().decode(ExportRecipe.self, from: approved.recipeSnapshot) {
+                recipeID = recipe.id
+                folder = URL(fileURLWithPath: approved.destinationPath, isDirectory: true)
+            }
+        }
         if let saved = try? await vertical.deliveries(projectID: id) { manifests = saved }
     }
 
     @MainActor
     private func openProject(_ id: UUID) async throws {
-        guard let current = try await model.workflow.project(id) else { throw WorkflowError.notFound(id.uuidString) }
-        project = current
-        manifests = try await vertical.deliveries(projectID: id)
+        guard try await model.workflow.project(id) != nil else { throw WorkflowError.notFound(id.uuidString) }
+        await reloadProject(id)
     }
 
     @MainActor

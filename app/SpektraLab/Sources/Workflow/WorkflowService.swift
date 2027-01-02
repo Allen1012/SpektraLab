@@ -87,6 +87,21 @@ final class WorkflowService {
         return try await store.latestRun(projectID: projectID, operation: operation)
     }
 
+    func beginApprovedRun(projectID: UUID, expectedProjectVersion: Int, steps: [WorkflowStageAdvance],
+                          operation: String, input: Data, idempotencyKey: String) async throws -> (WorkflowProject, WorkflowRun) {
+        try await ensureRecovered()
+        return try await store.beginApprovedRun(projectID: projectID, expectedProjectVersion: expectedProjectVersion,
+                                                steps: steps, operation: operation,
+                                                inputSnapshot: input, idempotencyKey: idempotencyKey)
+    }
+
+    func finalizeCombination(runID: UUID, expectedProjectVersion: Int) async throws -> WorkflowProject {
+        try await ensureRecovered()
+        let project = try await store.finalizeCombination(runID: runID, expectedProjectVersion: expectedProjectVersion)
+        await coordinator.release(projectID: project.id)
+        return project
+    }
+
     func startTestRun(projectID: UUID, operation: String, input: Data,
                       idempotencyKey: String) async throws -> WorkflowRun {
         try await ensureRecovered()

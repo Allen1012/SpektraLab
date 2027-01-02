@@ -11,6 +11,11 @@ struct WorkflowDeliveryResult: Codable, Equatable, Sendable {
     var failures: [String]
 }
 
+struct WorkflowApprovedExport: Equatable, Sendable {
+    var recipeSnapshot: Data
+    var destinationPath: String
+}
+
 private struct WorkflowVerticalCommandSnapshot: Codable, Equatable, Sendable {
     var photoReferences: [String]
     var settingsSnapshot: Data
@@ -40,6 +45,7 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
     case wrongProjectKind
     case wrongStage(expected: WorkflowStage, actual: WorkflowStage)
     case deliveryFailed([String])
+    case terminationFailed(primary: String, persistence: String)
 
     var errorDescription: String? {
         switch self {
@@ -48,6 +54,8 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
         case .wrongProjectKind: L(shown: "This workflow project uses another template.")
         case .wrongStage(let expected, let actual): L(shown: "Workflow stage is \(actual.rawValue), expected \(expected.rawValue).")
         case .deliveryFailed(let failures): L(shown: "Some files were not delivered: \(failures.joined(separator: "; "))")
+        case .terminationFailed(let primary, let persistence):
+            L(shown: "The operation failed (\(primary)) and its workflow state could not be saved (\(persistence)).")
         }
     }
 }
@@ -99,6 +107,7 @@ final class WorkflowVerticalService {
         let references = project.photoSnapshot.map(\.reference)
         let settingsSnapshot: Data
         let input: Data
+        let run: WorkflowRun
         if project.stage == .batchProcessing {
             guard let prior = try await workflow.latestRun(projectID: project.id, operation: "apply-combination"),
                   [.failed, .cancelled, .interrupted].contains(prior.status) else {
@@ -110,41 +119,46 @@ final class WorkflowVerticalService {
             }
             settingsSnapshot = approved.settingsSnapshot
             input = prior.inputSnapshot
+            run = try await workflow.startTestRun(projectID: project.id, operation: "apply-combination",
+                                                  input: input, idempotencyKey: prior.idempotencyKey)
         } else {
             guard let presetID else { throw WorkflowError.notFound("approved edit combination") }
             settingsSnapshot = try adapter.combinationSnapshot(presetID: presetID)
             input = try JSONEncoder().encode(WorkflowVerticalCommandSnapshot(photoReferences: references,
                                                                               settingsSnapshot: settingsSnapshot))
-            project = try await workflow.advance(projectID: project.id, expectedVersion: project.version, steps: [
-                .init(stage: .styleReview, actor: .system, reason: L(shown: "combination selected")),
-                .init(stage: .batchReady, actor: .user, reason: L(shown: "photographer approved combination")),
-                .init(stage: .batchProcessing, actor: .system, reason: L(shown: "batch edit started"))
-            ])
+            let begun = try await workflow.beginApprovedRun(
+                projectID: project.id, expectedProjectVersion: project.version,
+                steps: [
+                    .init(stage: .styleReview, actor: .system, reason: L(shown: "combination selected")),
+                    .init(stage: .batchReady, actor: .user, reason: L(shown: "photographer approved combination")),
+                    .init(stage: .batchProcessing, actor: .system, reason: L(shown: "batch edit started"))
+                ],
+                operation: "apply-combination", input: input,
+                idempotencyKey: "apply-combination-\(Self.fingerprint(input))")
+            project = begun.0
+            run = begun.1
         }
 
-        let run = try await workflow.startTestRun(projectID: project.id, operation: "apply-combination",
-                                                  input: input, idempotencyKey: "apply-combination-\(Self.fingerprint(input))")
         do {
             try Task.checkCancellation()
             // LibraryBatch.apply is one history transaction. Once it starts, this batch lets that atomic step finish.
             try await adapter.applyCombination(photoReferences: references, snapshot: settingsSnapshot)
-            for item in try await workflow.items(projectID: project.id) where item.state != .completed {
-                try await workflow.complete(runID: run.id, itemID: item.id, expectedVersion: item.version)
-            }
-            _ = try await workflow.finish(runID: run.id)
+            return try await workflow.finalizeCombination(runID: run.id, expectedProjectVersion: project.version)
         } catch is CancellationError {
-            try? await workflow.cancel(runID: run.id)
+            do { try await workflow.cancel(runID: run.id) }
+            catch {
+                throw WorkflowVerticalError.terminationFailed(primary: "cancelled", persistence: error.localizedDescription)
+            }
             throw CancellationError()
         } catch {
-            try? await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "batch edit failed"))
-            throw error
+            let primary = error
+            do { try await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "batch edit failed")) }
+            catch {
+                throw WorkflowVerticalError.terminationFailed(primary: primary.localizedDescription,
+                                                             persistence: error.localizedDescription)
+            }
+            throw primary
         }
-
-        project = try await workflow.project(project.id) ?? project
-        project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                to: .exceptionReview, actor: .system, reason: L(shown: "batch edit completed"))
-        return try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                             to: .exportReview, actor: .user, reason: L(shown: "photographer accepted edit result"))
     }
 
     /// The photographer confirms export. Failed or cancelled attempts remain in exporting and can retry here.
@@ -155,20 +169,41 @@ final class WorkflowVerticalService {
             throw WorkflowVerticalError.wrongStage(expected: .exportReview, actual: project.stage)
         }
         let references = project.photoSnapshot.map(\.reference)
-        let recipeSnapshot = try adapter.exportRecipeSnapshot(recipeID: recipeID)
-        let command = WorkflowExportCommandSnapshot(photoReferences: references,
-                                                    recipeSnapshot: recipeSnapshot,
-                                                    destinationPath: folder.standardizedFileURL.path)
-        let input = try JSONEncoder().encode(command)
-        if project.stage == .exportReview {
-            project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                    to: .exporting, actor: .user, reason: L(shown: "photographer confirmed export"))
+        let recipeSnapshot: Data
+        let destination: URL
+        let input: Data
+        let run: WorkflowRun
+        if project.stage == .exporting {
+            guard let prior = try await workflow.latestRun(projectID: project.id, operation: "export"),
+                  [.failed, .cancelled, .interrupted].contains(prior.status) else {
+                throw WorkflowError.projectBusy(project.id)
+            }
+            let approved = try JSONDecoder().decode(WorkflowExportCommandSnapshot.self, from: prior.inputSnapshot)
+            guard approved.photoReferences == references else {
+                throw WorkflowError.corruptDatabase("approved export scope disagrees with the project")
+            }
+            recipeSnapshot = approved.recipeSnapshot
+            destination = URL(fileURLWithPath: approved.destinationPath, isDirectory: true)
+            input = prior.inputSnapshot
+            run = try await workflow.startTestRun(projectID: project.id, operation: "export",
+                                                  input: input, idempotencyKey: prior.idempotencyKey)
+        } else {
+            recipeSnapshot = try adapter.exportRecipeSnapshot(recipeID: recipeID)
+            destination = folder.standardizedFileURL
+            input = try JSONEncoder().encode(WorkflowExportCommandSnapshot(
+                photoReferences: references, recipeSnapshot: recipeSnapshot,
+                destinationPath: destination.path))
+            let begun = try await workflow.beginApprovedRun(
+                projectID: project.id, expectedProjectVersion: project.version,
+                steps: [.init(stage: .exporting, actor: .user, reason: L(shown: "photographer confirmed export"))],
+                operation: "export", input: input,
+                idempotencyKey: "export-\(Self.fingerprint(input))")
+            project = begun.0
+            run = begun.1
         }
-        let run = try await workflow.startTestRun(projectID: project.id, operation: "export",
-                                                  input: input, idempotencyKey: "export-\(Self.fingerprint(input))")
         do {
             let result = try await adapter.export(photoReferences: references,
-                                                  recipeSnapshot: recipeSnapshot, folder: folder)
+                                                  recipeSnapshot: recipeSnapshot, folder: destination)
             let manifest = DeliveryManifest(id: UUID(), projectID: project.id, runID: run.id,
                                             outputSnapshot: input, files: result.files,
                                             failures: result.failures, createdAt: Date())
@@ -179,12 +214,26 @@ final class WorkflowVerticalService {
             _ = try await workflow.finalizeDelivery(manifest, expectedProjectVersion: project.version)
             return manifest
         } catch is CancellationError {
-            try? await workflow.cancel(runID: run.id)
+            do { try await workflow.cancel(runID: run.id) }
+            catch {
+                throw WorkflowVerticalError.terminationFailed(primary: "cancelled", persistence: error.localizedDescription)
+            }
             throw CancellationError()
         } catch {
-            try? await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "export failed"))
-            throw error
+            let primary = error
+            do { try await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "export failed")) }
+            catch {
+                throw WorkflowVerticalError.terminationFailed(primary: primary.localizedDescription,
+                                                             persistence: error.localizedDescription)
+            }
+            throw primary
         }
+    }
+
+    func approvedExport(projectID: UUID) async throws -> WorkflowApprovedExport? {
+        guard let run = try await workflow.latestRun(projectID: projectID, operation: "export") else { return nil }
+        let command = try JSONDecoder().decode(WorkflowExportCommandSnapshot.self, from: run.inputSnapshot)
+        return WorkflowApprovedExport(recipeSnapshot: command.recipeSnapshot, destinationPath: command.destinationPath)
     }
 
     func deliveries(projectID: UUID) async throws -> [DeliveryManifest] {

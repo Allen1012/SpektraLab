@@ -368,11 +368,128 @@ actor WorkflowStore {
             }
             guard try project(projectID) != nil else { throw WorkflowError.notFound(projectID.uuidString) }
             let versions = Dictionary(uniqueKeysWithValues: try items(projectID: projectID).map { ($0.id, $0.version) })
-
-            let runValue = WorkflowRun(projectID: projectID, operation: operation, inputSnapshot: inputSnapshot, itemVersions: versions, idempotencyKey: idempotencyKey)
-            try run(db, "INSERT INTO workflow_run(id,project_id,status,idempotency_key,payload) VALUES(?,?,?,?,?)", [runValue.id.uuidString, projectID.uuidString, runValue.status.rawValue, idempotencyKey, try Self.data(runValue)])
-            try audit(db, projectID: projectID, runID: runValue.id, old: nil, new: nil, reason: L(shown: "run created: \(operation)"), actor: .system)
+            let runValue = WorkflowRun(projectID: projectID, operation: operation, inputSnapshot: inputSnapshot,
+                                       itemVersions: versions, idempotencyKey: idempotencyKey)
+            try run(db, "INSERT INTO workflow_run(id,project_id,status,idempotency_key,payload) VALUES(?,?,?,?,?)",
+                    [runValue.id.uuidString, projectID.uuidString, runValue.status.rawValue,
+                     idempotencyKey, try Self.data(runValue)])
+            try audit(db, projectID: projectID, runID: runValue.id, old: nil, new: nil,
+                      reason: L(shown: "run created: \(operation)"), actor: .system)
             return runValue
+        }
+    }
+
+    /// Atomically advances one approved action and creates its running record with the approved input snapshot.
+    func beginApprovedRun(projectID: UUID, expectedProjectVersion: Int, steps: [WorkflowStageAdvance],
+                          operation: String, inputSnapshot: Data, idempotencyKey: String) throws -> (WorkflowProject, WorkflowRun) {
+        guard !steps.isEmpty else { throw WorkflowError.corruptDatabase("approved run stage advance is empty") }
+        return try transaction { db in
+            guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.projectRow($0) }) else {
+                throw WorkflowError.notFound(projectID.uuidString)
+            }
+            guard project.version == expectedProjectVersion else {
+                throw WorkflowError.versionConflict(expected: expectedProjectVersion, actual: project.version)
+            }
+            if let existing = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE project_id=? AND idempotency_key=?", [projectID.uuidString, idempotencyKey], { try Self.runRow($0) }) {
+                guard existing.operation == operation, existing.inputSnapshot == inputSnapshot else {
+                    throw WorkflowError.idempotencyConflict(idempotencyKey)
+                }
+                throw WorkflowError.projectBusy(existing.projectID)
+            }
+            if try one(db, "SELECT id FROM workflow_run WHERE project_id=? AND status='running' LIMIT 1", [projectID.uuidString], { Self.text($0, 0) }) != nil {
+                throw WorkflowError.projectBusy(projectID)
+            }
+            var stageAudits: [(WorkflowStage, WorkflowStageAdvance)] = []
+            for step in steps {
+                try WorkflowStateMachine.permits(project.stage, step.stage, actor: step.actor)
+                stageAudits.append((project.stage, step))
+                project.stage = step.stage
+                project.version += 1
+            }
+            project.updatedAt = Date()
+            let items = try items(projectID: projectID)
+            let versions = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.version) })
+            var runValue = WorkflowRun(projectID: projectID, operation: operation, inputSnapshot: inputSnapshot,
+                                       itemVersions: versions, idempotencyKey: idempotencyKey)
+            runValue.status = .running
+            runValue.startedAt = Date()
+            try fault(.state)
+            try run(db, "UPDATE workflow_project SET stage=?,version=?,payload=? WHERE id=?",
+                    [project.stage.rawValue, project.version, try Self.data(project), project.id.uuidString])
+            try run(db, "INSERT INTO workflow_run(id,project_id,status,idempotency_key,payload) VALUES(?,?,?,?,?)",
+                    [runValue.id.uuidString, projectID.uuidString, runValue.status.rawValue,
+                     idempotencyKey, try Self.data(runValue)])
+            for (old, step) in stageAudits {
+                try audit(db, projectID: projectID, runID: runValue.id, old: old, new: step.stage,
+                          reason: step.reason, actor: step.actor)
+            }
+            try audit(db, projectID: projectID, runID: runValue.id, old: nil, new: nil,
+                      reason: L(shown: "approved run started"), actor: .system,
+                      oldRun: .notStarted, newRun: .running)
+            return (project, runValue)
+        }
+    }
+
+    /// Atomically lands a successful combination run and exposes the next user-operable export review stage.
+    func finalizeCombination(runID: UUID, expectedProjectVersion: Int) throws -> WorkflowProject {
+        try transaction { db in
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else {
+                throw WorkflowError.notFound(runID.uuidString)
+            }
+            guard runValue.operation == "apply-combination", runValue.status == .running else {
+                throw WorkflowError.invalidRunTransition(from: runValue.status, to: .completed)
+            }
+            guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [runValue.projectID.uuidString], { try Self.projectRow($0) }) else {
+                throw WorkflowError.notFound(runValue.projectID.uuidString)
+            }
+            guard project.version == expectedProjectVersion else {
+                throw WorkflowError.versionConflict(expected: expectedProjectVersion, actual: project.version)
+            }
+            guard project.stage == .batchProcessing else {
+                throw WorkflowError.invalidTransition(from: project.stage, to: .exceptionReview)
+            }
+            let currentItems = try items(projectID: project.id)
+            guard currentItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
+            for var item in currentItems {
+                guard runValue.itemVersions[item.id] == item.version else {
+                    throw WorkflowError.versionConflict(expected: runValue.itemVersions[item.id] ?? -1, actual: item.version)
+                }
+                if item.state != .completed {
+                    item.state = .completed
+                    item.failure = nil
+                    item.version += 1
+                    item.updatedAt = Date()
+                    try run(db, "UPDATE workflow_item SET state=?,version=?,payload=? WHERE id=?",
+                            [item.state.rawValue, item.version, try Self.data(item), item.id.uuidString])
+                }
+                runValue.itemVersions[item.id] = item.version
+            }
+            let oldRun = runValue.status
+            runValue.status = .completed
+            runValue.failure = nil
+            runValue.endedAt = Date()
+            let firstStage = project.stage
+            try WorkflowStateMachine.permits(project.stage, .exceptionReview, actor: .system)
+            project.stage = .exceptionReview
+            project.version += 1
+            try WorkflowStateMachine.permits(project.stage, .exportReview, actor: .user)
+            let secondStage = project.stage
+            project.stage = .exportReview
+            project.version += 1
+            project.updatedAt = Date()
+            try fault(.state)
+            try run(db, "UPDATE workflow_run SET status=?,payload=? WHERE id=?",
+                    [runValue.status.rawValue, try Self.data(runValue), runValue.id.uuidString])
+            try run(db, "UPDATE workflow_project SET stage=?,version=?,payload=? WHERE id=?",
+                    [project.stage.rawValue, project.version, try Self.data(project), project.id.uuidString])
+            try audit(db, projectID: project.id, runID: runID, old: nil, new: nil,
+                      reason: L(shown: "combination run completed"), actor: .system,
+                      oldRun: oldRun, newRun: .completed)
+            try audit(db, projectID: project.id, runID: runID, old: firstStage, new: .exceptionReview,
+                      reason: L(shown: "batch edit completed"), actor: .system)
+            try audit(db, projectID: project.id, runID: runID, old: secondStage, new: .exportReview,
+                      reason: L(shown: "photographer accepted edit result"), actor: .user)
+            return project
         }
     }
 
