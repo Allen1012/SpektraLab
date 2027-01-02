@@ -1271,6 +1271,20 @@
    "component": "workflow"
   },
   {
+   "id": "workflow_culling_selftest",
+   "build": [
+    "-O",
+    "-parse-as-library",
+    "-o",
+    "$out/workflow_culling_selftest",
+    "$src/Workflow/WorkflowModels.swift",
+    "$src/Workflow/WorkflowCulling.swift",
+    "$here/tools/workflow_culling_selftest.swift"
+   ],
+   "run": "\"$out/workflow_culling_selftest\"",
+   "component": "workflow"
+  },
+  {
    "id": "history_label_selftest",
    "build": [
     "-O",
