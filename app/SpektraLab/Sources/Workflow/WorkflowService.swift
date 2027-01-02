@@ -82,8 +82,14 @@ final class WorkflowService {
         try await ensureRecovered()
         let run = try await store.createRun(projectID: projectID, operation: operation,
                                             inputSnapshot: input, idempotencyKey: idempotencyKey)
-        guard run.status == .notStarted else { return run }
-        return try await coordinator.start(runID: run.id)
+        switch run.status {
+        case .notStarted:
+            return try await coordinator.start(runID: run.id)
+        case .failed, .cancelled, .interrupted:
+            return try await coordinator.retryAll(runID: run.id)
+        case .running, .awaitingApproval, .paused, .completed:
+            return run
+        }
     }
 
     func pause(runID: UUID, payload: Data = Data()) async throws {

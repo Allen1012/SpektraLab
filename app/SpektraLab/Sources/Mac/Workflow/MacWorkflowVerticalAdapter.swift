@@ -54,23 +54,36 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         return rows
     }
 
-    func applyCombination(photoReferences: [String], presetID: UUID) async throws {
+    func combinationSnapshot(presetID: UUID) throws -> Data {
+        guard let model, let preset = model.presets.presets.first(where: { $0.id == presetID }) else { throw Error.presetMissing }
+        return try JSONEncoder().encode(preset)
+    }
+
+    func exportRecipeSnapshot(recipeID: UUID) throws -> Data {
+        guard let model, let recipe = model.recipes.recipe(recipeID) else { throw Error.recipeMissing }
+        guard recipe.destination == .files else { throw Error.recipeNotFileDestination }
+        return try JSONEncoder().encode(recipe)
+    }
+
+    func applyCombination(photoReferences: [String], snapshot: Data) async throws {
         guard let model else { throw Error.sourceChanged }
         let rows = try rows(photoReferences: photoReferences)
-        guard let preset = model.presets.presets.first(where: { $0.id == presetID }) else { throw Error.presetMissing }
+        let preset = try JSONDecoder().decode(LookPreset.self, from: snapshot)
         guard rows.count > 1 else { throw Error.batchReviewFailed("A batch requires at least two photographs") }
         let selection = BatchEditSelection(rows: rows, revision: model.macLibrary.sourceRevision)
         let batch = LibraryBatch(selection: selection,
                                  operation: .combination(preset, preset.applicableClip.groups))
         let plan = batch.review(model)
-        guard plan.ready else { throw Error.batchReviewFailed(plan.problem ?? "No photograph is eligible") }
+        guard plan.ready, plan.skipped.isEmpty, plan.eligible.count == rows.count else {
+            throw Error.batchReviewFailed(plan.problem ?? plan.skipped.joined(separator: "\n"))
+        }
         try await batch.apply(plan, model: model)
     }
 
-    func export(photoReferences: [String], recipeID: UUID, folder: URL) async throws -> WorkflowDeliveryResult {
+    func export(photoReferences: [String], recipeSnapshot: Data, folder: URL) async throws -> WorkflowDeliveryResult {
         guard let model else { throw Error.sourceChanged }
         let rows = try rows(photoReferences: photoReferences)
-        guard let recipe = model.recipes.recipe(recipeID) else { throw Error.recipeMissing }
+        let recipe = try JSONDecoder().decode(ExportRecipe.self, from: recipeSnapshot)
         guard recipe.destination == .files else { throw Error.recipeNotFileDestination }
         let frameMap = try await model.macLibrary.frames(forRows: rows)
         let frames = rows.compactMap { frameMap[$0.id] }
@@ -82,10 +95,16 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         if run.isFinished { run.reset() }
         guard run.start(frames, recipe: recipe, folder: folder, exporter: model.exporter,
                         pictureIDs: Set(rows.map(\.id))) else { throw Error.exportRefused }
-        while run.isRunning {
-            try Task.checkCancellation()
-            try await Task.sleep(for: .milliseconds(25))
+        try await withTaskCancellationHandler {
+            while run.isRunning {
+                try Task.checkCancellation()
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        } onCancel: {
+            Task { @MainActor in run.stop() }
         }
+        while run.isRunning { try await Task.sleep(for: .milliseconds(25)) }
+        try Task.checkCancellation()
         let files = run.lines.compactMap { line -> String? in
             if case .saved(let url) = line.state { return url.path }
             return nil
@@ -93,7 +112,6 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         let failures = run.lines.compactMap { line -> String? in
             line.problem.map { "\(line.name): \($0)" } ?? (line.state == .stopped ? "\(line.name): stopped" : nil)
         }
-        let snapshot = try JSONEncoder().encode(recipe)
-        return WorkflowDeliveryResult(outputSnapshot: snapshot, files: files, failures: failures)
+        return WorkflowDeliveryResult(outputSnapshot: recipeSnapshot, files: files, failures: failures)
     }
 }
