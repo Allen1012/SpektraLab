@@ -115,6 +115,7 @@ struct WorkflowProject: Codable, Equatable, Sendable, Identifiable {
     var stage: WorkflowStage
     var sourceID: String
     var photoSnapshot: [WorkflowPhotoSnapshot]
+    var confirmedPhotoReferences: [String]?
     var templateVersion: String
     var privacyMode: String
     var version: Int
@@ -126,6 +127,7 @@ struct WorkflowProject: Codable, Equatable, Sendable, Identifiable {
          privacyMode: String = "local", version: Int = 0, createdAt: Date = Date(), updatedAt: Date = Date()) {
         self.id = id; self.title = title; self.kind = kind; self.productKind = productKind
         self.stage = .created; self.sourceID = sourceID; self.photoSnapshot = photoSnapshot
+        self.confirmedPhotoReferences = nil
         self.templateVersion = templateVersion; self.privacyMode = privacyMode; self.version = version
         self.createdAt = createdAt; self.updatedAt = updatedAt
     }

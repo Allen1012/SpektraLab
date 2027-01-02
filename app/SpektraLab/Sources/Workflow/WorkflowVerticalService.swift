@@ -90,9 +90,13 @@ final class WorkflowVerticalService {
         guard project.kind == .event else { throw WorkflowVerticalError.wrongProjectKind }
         let records = try await workflow.cullingRecords(projectID: project.id)
         let groups = Dictionary(grouping: records, by: \.groupKey)
+        let keptItemIDs = Set(records.compactMap { $0.decision == .keep ? $0.itemID : nil })
+        let items = try await workflow.items(projectID: project.id)
+        let keptReferences = items.filter { keptItemIDs.contains($0.id) }.map(\.photo.reference)
         guard records.count == project.photoSnapshot.count,
               records.allSatisfy({ $0.decision != nil }),
-              groups.values.allSatisfy({ group in group.contains { $0.decision == .keep } }) else {
+              groups.values.allSatisfy({ group in group.contains { $0.decision == .keep } }),
+              !keptReferences.isEmpty else {
             throw WorkflowVerticalError.cullingIncomplete
         }
         return try await workflow.advance(projectID: project.id, expectedVersion: project.version, steps: [
@@ -100,7 +104,7 @@ final class WorkflowVerticalService {
             .init(stage: .cullingReady, actor: .system, reason: L(shown: "manual selection ready")),
             .init(stage: .cullingReview, actor: .system, reason: L(shown: "manual selection reviewed")),
             .init(stage: .selectionConfirmed, actor: .user, reason: L(shown: "photographer confirmed selection"))
-        ])
+        ], confirmedPhotoReferences: keptReferences)
     }
 
     /// The photographer approves one existing combination, then the adapter applies its immutable snapshot.
@@ -113,7 +117,7 @@ final class WorkflowVerticalService {
         guard project.stage == .selectionConfirmed || project.stage == .batchProcessing else {
             throw WorkflowVerticalError.wrongStage(expected: .selectionConfirmed, actual: project.stage)
         }
-        let references = project.photoSnapshot.map(\.reference)
+        let references: [String]
         let settingsSnapshot: Data
         let input: Data
         let run: WorkflowRun
@@ -123,14 +127,14 @@ final class WorkflowVerticalService {
                 throw WorkflowError.projectBusy(project.id)
             }
             let approved = try JSONDecoder().decode(WorkflowVerticalCommandSnapshot.self, from: prior.inputSnapshot)
-            guard approved.photoReferences == references else {
-                throw WorkflowError.corruptDatabase("approved combination scope disagrees with the project")
-            }
             settingsSnapshot = approved.settingsSnapshot
+            references = approved.photoReferences
             input = prior.inputSnapshot
             run = try await workflow.startTestRun(projectID: project.id, operation: "apply-combination",
                                                   input: input, idempotencyKey: prior.idempotencyKey)
         } else {
+            let scope = try await confirmedScope(projectID: project.id)
+            references = scope.references
             guard let presetID else { throw WorkflowError.notFound("approved edit combination") }
             settingsSnapshot = try adapter.combinationSnapshot(presetID: presetID)
             input = try JSONEncoder().encode(WorkflowVerticalCommandSnapshot(photoReferences: references,
@@ -143,7 +147,8 @@ final class WorkflowVerticalService {
                     .init(stage: .batchProcessing, actor: .system, reason: L(shown: "batch edit started"))
                 ],
                 operation: "apply-combination", input: input,
-                idempotencyKey: "apply-combination-\(Self.fingerprint(input))")
+                idempotencyKey: "apply-combination-\(Self.fingerprint(input))",
+                itemIDs: scope.itemIDs)
             project = begun.0
             run = begun.1
         }
@@ -177,7 +182,7 @@ final class WorkflowVerticalService {
         guard project.stage == .exportReview || project.stage == .exporting else {
             throw WorkflowVerticalError.wrongStage(expected: .exportReview, actual: project.stage)
         }
-        let references = project.photoSnapshot.map(\.reference)
+        let references: [String]
         let recipeSnapshot: Data
         let destination: URL
         let input: Data
@@ -188,15 +193,15 @@ final class WorkflowVerticalService {
                 throw WorkflowError.projectBusy(project.id)
             }
             let approved = try JSONDecoder().decode(WorkflowExportCommandSnapshot.self, from: prior.inputSnapshot)
-            guard approved.photoReferences == references else {
-                throw WorkflowError.corruptDatabase("approved export scope disagrees with the project")
-            }
+            references = approved.photoReferences
             recipeSnapshot = approved.recipeSnapshot
             destination = URL(fileURLWithPath: approved.destinationPath, isDirectory: true)
             input = prior.inputSnapshot
             run = try await workflow.startTestRun(projectID: project.id, operation: "export",
                                                   input: input, idempotencyKey: prior.idempotencyKey)
         } else {
+            let scope = try await confirmedScope(projectID: project.id)
+            references = scope.references
             recipeSnapshot = try adapter.exportRecipeSnapshot(recipeID: recipeID)
             destination = folder.standardizedFileURL
             input = try JSONEncoder().encode(WorkflowExportCommandSnapshot(
@@ -206,7 +211,8 @@ final class WorkflowVerticalService {
                 projectID: project.id, expectedProjectVersion: project.version,
                 steps: [.init(stage: .exporting, actor: .user, reason: L(shown: "photographer confirmed export"))],
                 operation: "export", input: input,
-                idempotencyKey: "export-\(Self.fingerprint(input))")
+                idempotencyKey: "export-\(Self.fingerprint(input))",
+                itemIDs: scope.itemIDs)
             project = begun.0
             run = begun.1
         }
@@ -247,6 +253,21 @@ final class WorkflowVerticalService {
 
     func deliveries(projectID: UUID) async throws -> [DeliveryManifest] {
         try await workflow.manifests(projectID: projectID)
+    }
+
+    private func confirmedScope(projectID: UUID) async throws -> (references: [String], itemIDs: Set<UUID>) {
+        guard let project = try await workflow.project(projectID),
+              let confirmed = project.confirmedPhotoReferences, !confirmed.isEmpty else {
+            throw WorkflowVerticalError.cullingIncomplete
+        }
+        let confirmedSet = Set(confirmed)
+        let items = try await workflow.items(projectID: projectID)
+        let selectedByReference = Dictionary(uniqueKeysWithValues: items.map { ($0.photo.reference, $0) })
+        let selected = confirmed.compactMap { selectedByReference[$0] }
+        guard selected.count == confirmedSet.count else {
+            throw WorkflowError.corruptDatabase("confirmed photo scope cannot be resolved")
+        }
+        return (confirmed, Set(selected.map(\.id)))
     }
 
     private static func fingerprint(_ data: Data) -> String {

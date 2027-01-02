@@ -88,7 +88,16 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         guard let model else { throw Error.sourceChanged }
         let rows = try rows(photoReferences: photoReferences)
         let preset = try JSONDecoder().decode(LookPreset.self, from: snapshot)
-        guard rows.count > 1 else { throw Error.batchReviewFailed("A batch requires at least two photographs") }
+        if rows.count == 1 {
+            let resolved = preset.batchClip(selected: preset.applicableClip.groups)
+            guard !resolved.loading, !resolved.clip.groups.isEmpty, resolved.clip.missingMaterialsLine == nil else {
+                throw Error.batchReviewFailed(resolved.clip.missingMaterialsLine ?? "The combination is not ready")
+            }
+            let frames = try await model.macLibrary.frames(forRows: rows)
+            guard let frame = frames[rows[0].id] else { throw Error.unavailablePhotos([rows[0].fileName]) }
+            MacLibraryActions.shared.pasteCombination(resolved.clip, frames: [frame], model: model)
+            return
+        }
         let selection = BatchEditSelection(rows: rows, revision: model.macLibrary.sourceRevision)
         let batch = LibraryBatch(selection: selection,
                                  operation: .combination(preset, preset.applicableClip.groups))

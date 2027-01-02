@@ -350,7 +350,8 @@ actor WorkflowStore {
     }
 
     /// Advances every internal stage of one user action atomically; no intermediate stage is externally visible.
-    func advance(projectID: UUID, expectedVersion: Int, steps: [WorkflowStageAdvance], runID: UUID? = nil) throws -> WorkflowProject {
+    func advance(projectID: UUID, expectedVersion: Int, steps: [WorkflowStageAdvance],
+                 confirmedPhotoReferences: [String]? = nil, runID: UUID? = nil) throws -> WorkflowProject {
         guard !steps.isEmpty else { throw WorkflowError.corruptDatabase("workflow stage advance is empty") }
         return try transaction { db in
             guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.projectRow($0) }) else {
@@ -365,6 +366,15 @@ actor WorkflowStore {
                 audits.append((project.stage, step))
                 project.stage = step.stage
                 project.version += 1
+            }
+            if let confirmedPhotoReferences {
+                let frozen = Set(project.photoSnapshot.map(\.reference))
+                guard !confirmedPhotoReferences.isEmpty,
+                      Set(confirmedPhotoReferences).isSubset(of: frozen),
+                      Set(confirmedPhotoReferences).count == confirmedPhotoReferences.count else {
+                    throw WorkflowError.corruptDatabase("confirmed photo scope disagrees with the project")
+                }
+                project.confirmedPhotoReferences = confirmedPhotoReferences
             }
             project.updatedAt = Date()
             try fault(.state)
@@ -401,7 +411,8 @@ actor WorkflowStore {
 
     /// Atomically advances one approved action and creates its running record with the approved input snapshot.
     func beginApprovedRun(projectID: UUID, expectedProjectVersion: Int, steps: [WorkflowStageAdvance],
-                          operation: String, inputSnapshot: Data, idempotencyKey: String) throws -> (WorkflowProject, WorkflowRun) {
+                          operation: String, inputSnapshot: Data, idempotencyKey: String,
+                          itemIDs: Set<UUID>? = nil) throws -> (WorkflowProject, WorkflowRun) {
         guard !steps.isEmpty else { throw WorkflowError.corruptDatabase("approved run stage advance is empty") }
         return try transaction { db in
             guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.projectRow($0) }) else {
@@ -427,8 +438,17 @@ actor WorkflowStore {
                 project.version += 1
             }
             project.updatedAt = Date()
-            let items = try items(projectID: projectID)
-            let versions = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.version) })
+            let allItems = try items(projectID: projectID)
+            let selectedItems: [WorkflowItem]
+            if let itemIDs {
+                selectedItems = allItems.filter { itemIDs.contains($0.id) }
+                guard selectedItems.count == itemIDs.count, !selectedItems.isEmpty else {
+                    throw WorkflowError.corruptDatabase("approved run item scope disagrees with the project")
+                }
+            } else {
+                selectedItems = allItems
+            }
+            let versions = Dictionary(uniqueKeysWithValues: selectedItems.map { ($0.id, $0.version) })
             var runValue = WorkflowRun(projectID: projectID, operation: operation, inputSnapshot: inputSnapshot,
                                        itemVersions: versions, idempotencyKey: idempotencyKey)
             runValue.status = .running
@@ -469,8 +489,9 @@ actor WorkflowStore {
                 throw WorkflowError.invalidTransition(from: project.stage, to: .exceptionReview)
             }
             let currentItems = try items(projectID: project.id)
-            guard currentItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
-            for var item in currentItems {
+            let selectedItems = currentItems.filter { runValue.itemVersions[$0.id] != nil }
+            guard !selectedItems.isEmpty, selectedItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
+            for var item in selectedItems {
                 guard runValue.itemVersions[item.id] == item.version else {
                     throw WorkflowError.versionConflict(expected: runValue.itemVersions[item.id] ?? -1, actual: item.version)
                 }
@@ -542,12 +563,14 @@ actor WorkflowStore {
             throw WorkflowError.projectBusy(runValue.projectID)
         }
         let currentItems = try items(projectID: runValue.projectID)
-        for item in currentItems {
+        let selected = currentItems.filter { runValue.itemVersions[$0.id] != nil }
+        guard selected.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
+        for item in selected {
             guard let expected = runValue.itemVersions[item.id], expected == item.version else {
                 throw WorkflowError.versionConflict(expected: runValue.itemVersions[item.id] ?? -1, actual: item.version)
             }
         }
-        return currentItems
+        return selected
     }
 
     func setRun(_ id: UUID, to next: WorkflowRunStatus, failure: WorkflowFailureKind? = nil, retry: Bool = false, reason: String) throws -> WorkflowRun {
@@ -626,8 +649,9 @@ actor WorkflowStore {
                 throw WorkflowError.invalidRunTransition(from: runValue.status, to: .completed)
             }
             let currentItems = try items(projectID: runValue.projectID)
-            guard currentItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
-            for item in currentItems {
+            let selectedItems = currentItems.filter { runValue.itemVersions[$0.id] != nil }
+            guard !selectedItems.isEmpty, selectedItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
+            for item in selectedItems {
                 guard runValue.itemVersions[item.id] == item.version else {
                     throw WorkflowError.versionConflict(expected: runValue.itemVersions[item.id] ?? -1, actual: item.version)
                 }
@@ -917,8 +941,9 @@ actor WorkflowStore {
                 throw WorkflowError.invalidRunTransition(from: runValue.status, to: .completed)
             }
             let currentItems = try items(projectID: runValue.projectID)
-            guard currentItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
-            for item in currentItems {
+            let selectedItems = currentItems.filter { runValue.itemVersions[$0.id] != nil }
+            guard !selectedItems.isEmpty, selectedItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
+            for item in selectedItems {
                 guard runValue.itemVersions[item.id] == item.version else {
                     throw WorkflowError.versionConflict(expected: runValue.itemVersions[item.id] ?? -1, actual: item.version)
                 }

@@ -77,9 +77,11 @@ final class WorkflowService {
                                           to: stage, actor: actor, reason: reason)
     }
 
-    func advance(projectID: UUID, expectedVersion: Int, steps: [WorkflowStageAdvance]) async throws -> WorkflowProject {
+    func advance(projectID: UUID, expectedVersion: Int, steps: [WorkflowStageAdvance],
+                 confirmedPhotoReferences: [String]? = nil) async throws -> WorkflowProject {
         try await ensureRecovered()
-        return try await store.advance(projectID: projectID, expectedVersion: expectedVersion, steps: steps)
+        return try await store.advance(projectID: projectID, expectedVersion: expectedVersion,
+                                       steps: steps, confirmedPhotoReferences: confirmedPhotoReferences)
     }
 
     func latestRun(projectID: UUID, operation: String) async throws -> WorkflowRun? {
@@ -88,11 +90,13 @@ final class WorkflowService {
     }
 
     func beginApprovedRun(projectID: UUID, expectedProjectVersion: Int, steps: [WorkflowStageAdvance],
-                          operation: String, input: Data, idempotencyKey: String) async throws -> (WorkflowProject, WorkflowRun) {
+                          operation: String, input: Data, idempotencyKey: String,
+                          itemIDs: Set<UUID>? = nil) async throws -> (WorkflowProject, WorkflowRun) {
         try await ensureRecovered()
         return try await store.beginApprovedRun(projectID: projectID, expectedProjectVersion: expectedProjectVersion,
                                                 steps: steps, operation: operation,
-                                                inputSnapshot: input, idempotencyKey: idempotencyKey)
+                                                inputSnapshot: input, idempotencyKey: idempotencyKey,
+                                                itemIDs: itemIDs)
     }
 
     func finalizeCombination(runID: UUID, expectedProjectVersion: Int) async throws -> WorkflowProject {
