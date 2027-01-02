@@ -4,26 +4,31 @@ import Foundation
 
 @MainActor
 private final class FakeVerticalAdapter: WorkflowVerticalAdapter {
+    var combinationData = Data("preset".utf8)
+    var recipeData = Data("recipe".utf8)
     var appliedReferences: [String] = []
-    var appliedPreset: UUID?
+    var appliedSnapshot: Data?
     var exportedReferences: [String] = []
-    var exportedRecipe: UUID?
+    var exportedSnapshot: Data?
     var exportedFolder: URL?
     var exportResult = WorkflowDeliveryResult(outputSnapshot: Data("recipe".utf8),
                                               files: ["/delivery/a.jpg", "/delivery/b.jpg"], failures: [])
     var applyError: Error?
     var exportError: Error?
 
-    func applyCombination(photoReferences: [String], presetID: UUID) async throws {
+    func combinationSnapshot(presetID: UUID) throws -> Data { combinationData }
+    func exportRecipeSnapshot(recipeID: UUID) throws -> Data { recipeData }
+
+    func applyCombination(photoReferences: [String], snapshot: Data) async throws {
         if let applyError { throw applyError }
         appliedReferences = photoReferences
-        appliedPreset = presetID
+        appliedSnapshot = snapshot
     }
 
-    func export(photoReferences: [String], recipeID: UUID, folder: URL) async throws -> WorkflowDeliveryResult {
+    func export(photoReferences: [String], recipeSnapshot: Data, folder: URL) async throws -> WorkflowDeliveryResult {
         if let exportError { throw exportError }
         exportedReferences = photoReferences
-        exportedRecipe = recipeID
+        exportedSnapshot = recipeSnapshot
         exportedFolder = folder
         return exportResult
     }
@@ -83,8 +88,8 @@ struct WorkflowVerticalSelfTest {
             let presetID = UUID()
             project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
             check.expect(project.stage == .exportReview, "approved combination reaches export review")
-            check.expect(adapter.appliedReferences == photos.map(\.reference) && adapter.appliedPreset == presetID,
-                         "adapter receives the frozen photo scope and approved preset")
+            check.expect(adapter.appliedReferences == photos.map(\.reference) && adapter.appliedSnapshot == adapter.combinationData,
+                         "adapter receives the frozen photo scope and approved preset snapshot")
             check.expect(try await workflow.items(projectID: project.id).allSatisfy { $0.state == .completed },
                          "batch edit run completes every workflow item")
 
@@ -92,10 +97,11 @@ struct WorkflowVerticalSelfTest {
             let folder = root.appendingPathComponent("delivery", isDirectory: true)
             let manifest = try await vertical.approveExport(projectID: project.id, recipeID: recipeID, folder: folder)
             check.expect(adapter.exportedReferences == photos.map(\.reference)
-                         && adapter.exportedRecipe == recipeID && adapter.exportedFolder == folder,
-                         "adapter receives the approved recipe, folder and frozen photo scope")
-            check.expect(manifest.files == adapter.exportResult.files && manifest.failures.isEmpty,
-                         "delivery manifest records successful output files")
+                         && adapter.exportedSnapshot == adapter.recipeData && adapter.exportedFolder == folder,
+                         "adapter receives the approved recipe snapshot, folder and frozen photo scope")
+            check.expect(manifest.files == adapter.exportResult.files && manifest.failures.isEmpty
+                         && manifest.outputSnapshot == adapter.recipeData,
+                         "delivery manifest records successful files and the approved recipe snapshot")
             check.expect(try await workflow.project(project.id)?.stage == .delivered,
                          "project is delivered only after its manifest is saved")
             check.expect(try await vertical.deliveries(projectID: project.id) == [manifest],
@@ -122,6 +128,14 @@ struct WorkflowVerticalSelfTest {
             } catch WorkflowVerticalError.emptyProject {
                 check.expect(true, "empty project is rejected")
             }
+            do {
+                _ = try await vertical.createEventProject(
+                    title: "Single", sourceID: "catalog",
+                    photos: [WorkflowPhotoSnapshot(reference: "photo-a", sourceFingerprint: "sha-a")])
+                check.expect(false, "single-photo project is rejected before batch review")
+            } catch WorkflowVerticalError.insufficientPhotos(let minimum) {
+                check.expect(minimum == 2, "single-photo project is rejected before batch review")
+            } catch { check.failure("single-photo project boundary", error) }
 
             let photos = [
                 WorkflowPhotoSnapshot(reference: "photo-a", sourceFingerprint: "sha-a"),
@@ -135,19 +149,44 @@ struct WorkflowVerticalSelfTest {
                 check.expect(true, "batch edit cannot skip selection confirmation")
             }
             project = try await vertical.confirmSelection(projectID: project.id)
-            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
-            adapter.exportResult = WorkflowDeliveryResult(outputSnapshot: Data(), files: ["/delivery/a.jpg"],
+            let presetID = UUID()
+            adapter.applyError = WorkflowVerticalError.deliveryFailed(["edit failed"])
+            do {
+                _ = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
+                check.expect(false, "failed batch edit is reported")
+            } catch WorkflowVerticalError.deliveryFailed {
+                check.expect(true, "failed batch edit is reported")
+            }
+            check.expect(try await workflow.project(project.id)?.stage == .batchProcessing,
+                         "failed batch edit stays at its retryable processing stage")
+            adapter.applyError = nil
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
+            check.expect(project.stage == .exportReview, "same public entry retries a failed batch edit")
+
+            let recipeID = UUID()
+            adapter.exportResult = WorkflowDeliveryResult(outputSnapshot: adapter.recipeData, files: ["/delivery/a.jpg"],
                                                           failures: ["photo-b: failed"])
             do {
-                _ = try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root)
+                _ = try await vertical.approveExport(projectID: project.id, recipeID: recipeID, folder: root)
                 check.expect(false, "failed output cannot mark a project delivered")
             } catch WorkflowVerticalError.deliveryFailed {
                 check.expect(true, "failed output cannot mark a project delivered")
             }
             check.expect(try await workflow.project(project.id)?.stage == .exporting,
                          "failed export remains in exporting for explicit retry")
-            check.expect(try await vertical.deliveries(projectID: project.id).isEmpty,
-                         "failed export writes no delivery manifest")
+            let partial = try await vertical.deliveries(projectID: project.id)
+            check.expect(partial.count == 1 && partial[0].files == ["/delivery/a.jpg"] && !partial[0].failures.isEmpty,
+                         "failed export records partial files and failures")
+
+            adapter.exportResult = WorkflowDeliveryResult(outputSnapshot: adapter.recipeData,
+                                                          files: ["/delivery/a-2.jpg", "/delivery/b.jpg"], failures: [])
+            let completed = try await vertical.approveExport(projectID: project.id, recipeID: recipeID, folder: root)
+            let deliveredProject = try await workflow.project(project.id)
+            check.expect(completed.failures.isEmpty && deliveredProject?.stage == .delivered,
+                         "same public entry retries failed export and reaches delivered")
+            let attempts = try await vertical.deliveries(projectID: project.id)
+            check.expect(attempts.count == 2,
+                         "retry preserves partial attempt and final delivery manifests")
         } catch { check.failure("vertical confirmation and failure boundaries", error) }
     }
 }
