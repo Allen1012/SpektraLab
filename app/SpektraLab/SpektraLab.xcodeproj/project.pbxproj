@@ -416,6 +416,7 @@
 		3EB6BCF6269DE7FC43773E33 /* MacLibrarySidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8F36876F8F23C7B6D9C2E07 /* MacLibrarySidebar.swift */; };
 		3ECAE83C41749A122195A4F6 /* LightTableModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A4484C566F484FA0E5A93CB /* LightTableModel.swift */; };
 		3F266AA0E343D2695F25012E /* MaskFrame.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaskFrame.swift; sourceTree = "<group>"; };
+		3F7BE177A381F957DD9AA405 /* WorkflowCulling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkflowCulling.swift; sourceTree = "<group>"; };
 		3FB1FE1915D0E53009A972C8 /* MaskTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF7E7132546B321A901EEA8 /* MaskTools.swift */; };
 		3FD36877CC6E4E769A977BE9 /* MacExportCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69991894737BCB987E8B2AD3 /* MacExportCheck.swift */; };
 		3FEEBE350CADF17D573CDB21 /* MacWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 67202E6DB48DD39BB5318021 /* MacWindow.swift */; };
@@ -1209,6 +1210,7 @@
 				C1FBF9117C4442ADFDDA401A /* WatermarkStore.swift */,
 				00B47E6BF16737FF9D61497D /* WorkingCopies.swift */,
 				0CA6436AD3729E87C6F268D1 /* WorkflowCoordinator.swift */,
+				FA477BFA626504EFB15BC8EF /* WorkflowCulling.swift */,
 				4E91F01579492F5DCBF37DB8 /* WorkflowModels.swift */,
 				7C00A83592B83D469AC9DF12 /* WorkflowService.swift */,
 				296773EE9D3C2FA5443EC4C8 /* WorkflowStore.swift */,
@@ -1889,6 +1891,7 @@
 			isa = PBXGroup;
 			children = (
 				A0B880A41B34B5916717DD28 /* WorkflowCoordinator.swift */,
+				3F7BE177A381F957DD9AA405 /* WorkflowCulling.swift */,
 				4467E3210380BD9C3FC3C7F7 /* WorkflowModels.swift */,
 				545EFC5E2D6FDF84E22650E1 /* WorkflowService.swift */,
 				FAF8D22DB7CD4FA9FD7D420D /* WorkflowStore.swift */,
@@ -2686,6 +2689,7 @@
 		F9E11AE867B58EF93E162646 /* RawBlack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B896AB6571DA424CC845447 /* RawBlack.swift */; };
 		F9F989F974DADAE61721C01F /* CanvasPictures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931D7032C13A01DFF8A3B4D4 /* CanvasPictures.swift */; };
 		FA311A9977FC502634683319 /* WatermarkActs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatermarkActs.swift; sourceTree = "<group>"; };
+		FA477BFA626504EFB15BC8EF /* WorkflowCulling.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F7BE177A381F957DD9AA405 /* WorkflowCulling.swift */; };
 		FA503191453842D64286FD0E /* HighDynamicRangeGroup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HighDynamicRangeGroup.swift; sourceTree = "<group>"; };
 		FA61A4EC609AB88F353095D4 /* StockCards.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StockCards.swift; sourceTree = "<group>"; };
 		FAC045F528EB81C7415324D5 /* Layer2LUT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Layer2LUT.swift; sourceTree = "<group>"; };
