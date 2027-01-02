@@ -13,6 +13,8 @@ struct MacWorkflowSheet: View {
     let model: AppServices
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
+    @State private var projectKind: WorkflowProjectKind = .event
+    @State private var productKind: WorkflowProductKind = .standardProduct
     @State private var project: WorkflowProject?
     @State private var presetID: UUID?
     @State private var recipeID: UUID?
@@ -59,7 +61,19 @@ struct MacWorkflowSheet: View {
 
     private var createBody: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(L(shown: "Create an event workflow from the selected photographs."))
+            Text(L(shown: "Create a workflow from the selected photographs."))
+            Picker(L(shown: "Workflow Template"), selection: $projectKind) {
+                Text(L(shown: "Event Coverage")).tag(WorkflowProjectKind.event)
+                Text(L(shown: "Product Photography")).tag(WorkflowProjectKind.product)
+            }
+            .pickerStyle(.segmented)
+            if projectKind == .product {
+                Picker(L(shown: "Product Template"), selection: $productKind) {
+                    Text(L(shown: "Standard Product")).tag(WorkflowProductKind.standardProduct)
+                    Text(L(shown: "Creative Still Life")).tag(WorkflowProductKind.creativeStillLife)
+                    Text(L(shown: "Food")).tag(WorkflowProductKind.food)
+                }
+            }
             TextField(L(shown: "Project Name"), text: $title)
                 .textFieldStyle(.roundedBorder)
             photoList(selection.rows.map { row in
@@ -234,7 +248,7 @@ struct MacWorkflowSheet: View {
     @MainActor
     private func loadExistingProjects() async {
         existingProjects = ((try? await model.workflow.projects()) ?? [])
-            .filter { $0.kind == .event && $0.stage != .delivered }
+            .filter { $0.stage != .delivered }
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
@@ -268,14 +282,16 @@ struct MacWorkflowSheet: View {
         }
         let photos = try selection.rows.map(MacWorkflowVerticalAdapter.snapshot)
         let sourceID = selection.rows.first?.id.source.uuidString ?? ""
-        project = try await vertical.createEventProject(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
-                                                        sourceID: sourceID, photos: photos)
+        project = try await vertical.createProject(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                   kind: projectKind,
+                                                   productKind: projectKind == .product ? productKind : nil,
+                                                   sourceID: sourceID, photos: photos)
     }
 
     @MainActor
     private func analyzeSelection() async throws {
         guard let id = project?.id else { return }
-        cullingRecords = try await model.workflow.analyzeEventCulling(projectID: id)
+        cullingRecords = try await model.workflow.analyzeCulling(projectID: id)
         workflowItems = try await model.workflow.items(projectID: id)
     }
 
