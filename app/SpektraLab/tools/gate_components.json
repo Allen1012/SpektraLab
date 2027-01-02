@@ -381,10 +381,15 @@
   },
   {
    "id": "workflow",
-   "about": "persistent photography workflow models, storage and resumable task coordination",
-   "depends": [],
+   "about": "persistent photography workflow models, storage, resumable task coordination and the Mac vertical adapter",
+   "depends": [
+    "library",
+    "develop",
+    "export"
+   ],
    "paths": [
-    "Sources/Workflow/"
+    "Sources/Workflow/",
+    "Sources/Mac/Workflow/"
    ],
    "checks": []
   },

@@ -1252,6 +1252,25 @@
    "component": "workflow"
   },
   {
+   "id": "workflow_vertical_selftest",
+   "build": [
+    "-O",
+    "-parse-as-library",
+    "-lsqlite3",
+    "-o",
+    "$out/workflow_vertical_selftest",
+    "$src/Model/Localization.swift",
+    "$src/Workflow/WorkflowModels.swift",
+    "$src/Workflow/WorkflowStore.swift",
+    "$src/Workflow/WorkflowCoordinator.swift",
+    "$src/Workflow/WorkflowService.swift",
+    "$src/Workflow/WorkflowVerticalService.swift",
+    "$here/tools/workflow_vertical_selftest.swift"
+   ],
+   "run": "\"$out/workflow_vertical_selftest\"",
+   "component": "workflow"
+  },
+  {
    "id": "history_label_selftest",
    "build": [
     "-O",
