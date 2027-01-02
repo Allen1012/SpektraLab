@@ -45,6 +45,7 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
     case wrongProjectKind
     case wrongStage(expected: WorkflowStage, actual: WorkflowStage)
     case deliveryFailed([String])
+    case cullingIncomplete
     case terminationFailed(primary: String, persistence: String)
 
     var errorDescription: String? {
@@ -54,6 +55,7 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
         case .wrongProjectKind: L(shown: "This workflow project uses another template.")
         case .wrongStage(let expected, let actual): L(shown: "Workflow stage is \(actual.rawValue), expected \(expected.rawValue).")
         case .deliveryFailed(let failures): L(shown: "Some files were not delivered: \(failures.joined(separator: "; "))")
+        case .cullingIncomplete: L(shown: "Review every photograph and keep at least one candidate in each group.")
         case .terminationFailed(let primary, let persistence):
             L(shown: "The operation failed (\(primary)) and its workflow state could not be saved (\(persistence)).")
         }
@@ -86,6 +88,13 @@ final class WorkflowVerticalService {
     func confirmSelection(projectID: UUID) async throws -> WorkflowProject {
         let project = try await requiredProject(projectID, expected: .created)
         guard project.kind == .event else { throw WorkflowVerticalError.wrongProjectKind }
+        let records = try await workflow.cullingRecords(projectID: project.id)
+        let groups = Dictionary(grouping: records, by: \.groupKey)
+        guard records.count == project.photoSnapshot.count,
+              records.allSatisfy({ $0.decision != nil }),
+              groups.values.allSatisfy({ group in group.contains { $0.decision == .keep } }) else {
+            throw WorkflowVerticalError.cullingIncomplete
+        }
         return try await workflow.advance(projectID: project.id, expectedVersion: project.version, steps: [
             .init(stage: .imported, actor: .system, reason: L(shown: "project photos linked")),
             .init(stage: .cullingReady, actor: .system, reason: L(shown: "manual selection ready")),

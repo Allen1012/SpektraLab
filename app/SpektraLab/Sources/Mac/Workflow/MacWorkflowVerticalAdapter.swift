@@ -41,8 +41,14 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
     static func snapshot(_ row: MacImage) throws -> WorkflowPhotoSnapshot {
         let reference = PhotoReference(source: row.id.source, image: row.id.image, variant: row.id.variant)
         let data = try JSONEncoder().encode(reference)
-        var metadata = ["fileName": row.fileName, "path": row.url.path]
+        var metadata = [
+            "fileName": row.fileName,
+            "path": row.url.path,
+            "rating": String(row.rating)
+        ]
         if let captured = row.capturedLocal { metadata["capturedLocal"] = captured }
+        if let camera = row.cameraModel { metadata["cameraModel"] = camera }
+        if let color = row.colorLabel { metadata["colorLabel"] = String(color.rawValue) }
         return WorkflowPhotoSnapshot(reference: data.base64EncodedString(),
                                      sourceFingerprint: row.url.standardizedFileURL.path + "#" + (row.id.variant ?? "primary"),
                                      capturedAt: row.captureDate, metadata: metadata)

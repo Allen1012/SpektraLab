@@ -103,10 +103,10 @@ enum WorkflowEventCullingRules {
         }
 
         var output: [WorkflowCullingRecord] = []
-        for group in groups {
+        for (groupIndex, group) in groups.enumerated() {
             guard let representative = group.indices.max(by: { candidateScore(group[$0], highRating: policy.highRating)
                                                                < candidateScore(group[$1], highRating: policy.highRating) }) else { continue }
-            let key = stableGroupKey(group.first!.item.photo)
+            let key = String(format: "%06d-%@", groupIndex, stableGroupKey(group.first!.item.photo))
             for (position, input) in group.enumerated() {
                 var reasons: [WorkflowCullingReason] = []
                 let suggestion: WorkflowCullingSuggestion

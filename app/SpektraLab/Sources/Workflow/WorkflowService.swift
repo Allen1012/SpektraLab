@@ -167,6 +167,38 @@ final class WorkflowService {
         return try await store.manifests(projectID: projectID)
     }
 
+    func analyzeEventCulling(projectID: UUID,
+                             policy: WorkflowEventCullingPolicy = .init()) async throws -> [WorkflowCullingRecord] {
+        try await ensureRecovered()
+        guard let project = try await store.project(projectID) else { throw WorkflowError.notFound(projectID.uuidString) }
+        let records = try WorkflowEventCullingRules.analyze(project: project,
+                                                            items: try await store.items(projectID: projectID),
+                                                            policy: policy)
+        return try await store.replaceCulling(projectID: projectID, records: records)
+    }
+
+    func cullingRecords(projectID: UUID) async throws -> [WorkflowCullingRecord] {
+        try await ensureRecovered()
+        return try await store.cullingRecords(projectID: projectID)
+    }
+
+    func decideCulling(recordID: UUID, expectedVersion: Int,
+                       decision: WorkflowCullingDecision) async throws -> WorkflowCullingRecord {
+        try await ensureRecovered()
+        return try await store.decideCulling(recordID: recordID, expectedVersion: expectedVersion,
+                                             decision: decision, actor: .user)
+    }
+
+    func acceptCullingSuggestions(projectID: UUID) async throws -> [WorkflowCullingRecord] {
+        try await ensureRecovered()
+        return try await store.acceptCullingSuggestions(projectID: projectID)
+    }
+
+    func clearCullingDecision(recordID: UUID, expectedVersion: Int) async throws -> WorkflowCullingRecord {
+        try await ensureRecovered()
+        return try await store.clearCullingDecision(recordID: recordID, expectedVersion: expectedVersion)
+    }
+
     func retryAll(runID: UUID) async throws -> WorkflowRun {
         try await ensureRecovered()
         return try await coordinator.retryAll(runID: runID)

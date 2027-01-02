@@ -4,7 +4,7 @@ import Foundation
 import SQLite3
 
 actor WorkflowStore {
-    static let schema: Int32 = 2
+    static let schema: Int32 = 3
     static func file(in root: URL) -> URL { root.appendingPathComponent("Workflow", isDirectory: true).appendingPathComponent("workflow.sqlite") }
 
     enum FaultPoint: String, Sendable { case state, audit, checkpoint, migrationFirstColumn, migrationSecondColumn, migrationVersion }
@@ -80,6 +80,12 @@ actor WorkflowStore {
                     CREATE TABLE IF NOT EXISTS delivery_manifest(
                       id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
                       run_id TEXT REFERENCES workflow_run(id) ON DELETE SET NULL, payload BLOB NOT NULL);
+                    CREATE TABLE IF NOT EXISTS workflow_culling(
+                      id TEXT PRIMARY KEY NOT NULL,
+                      project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE,
+                      item_id TEXT NOT NULL REFERENCES workflow_item(id) ON DELETE CASCADE,
+                      group_key TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL,
+                      UNIQUE(project_id, item_id));
                     """)
                 if found == 1 {
                     try Self.exec(handle, "ALTER TABLE workflow_audit ADD COLUMN old_run_status TEXT;")
@@ -249,6 +255,20 @@ actor WorkflowStore {
         let value = try decode(DeliveryManifest.self, blob(stmt, 3))
         guard value.id == id, value.projectID == projectID, value.runID == runID else {
             throw WorkflowError.corruptDatabase("delivery_manifest scalar columns disagree with payload")
+        }
+        return value
+    }
+
+    private static func cullingRow(_ stmt: OpaquePointer) throws -> WorkflowCullingRecord {
+        let id = try requiredUUID(stmt, 0, table: "workflow_culling", field: "id")
+        let projectID = try requiredUUID(stmt, 1, table: "workflow_culling", field: "project_id")
+        let itemID = try requiredUUID(stmt, 2, table: "workflow_culling", field: "item_id")
+        guard let groupKey = text(stmt, 3) else { throw WorkflowError.corruptDatabase("workflow_culling group_key is null") }
+        let version = Int(sqlite3_column_int64(stmt, 4))
+        let value = try decode(WorkflowCullingRecord.self, blob(stmt, 5))
+        guard value.id == id, value.projectID == projectID, value.itemID == itemID,
+              value.groupKey == groupKey, value.version == version else {
+            throw WorkflowError.corruptDatabase("workflow_culling scalar columns disagree with payload")
         }
         return value
     }
@@ -758,8 +778,120 @@ actor WorkflowStore {
         return rows
     }
 
+    private func cullingRecords(_ db: OpaquePointer, projectID: UUID) throws -> [WorkflowCullingRecord] {
+        var output: [WorkflowCullingRecord] = []
+        var stmt: OpaquePointer?
+        let sql = "SELECT id,project_id,item_id,group_key,version,payload FROM workflow_culling WHERE project_id=? ORDER BY group_key,version,rowid"
+        let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, projectID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            output.append(try Self.cullingRow(stmt))
+            step = sqlite3_step(stmt)
+        }
+        guard step == SQLITE_DONE else { throw Self.sqliteError(db, code: step) }
+        return output
+    }
+
+    func cullingRecords(projectID: UUID) throws -> [WorkflowCullingRecord] {
+        try cullingRecords(try database(), projectID: projectID)
+    }
+
+    /// Replaces one complete deterministic analysis while preserving every photographer decision.
+    func replaceCulling(projectID: UUID, records: [WorkflowCullingRecord]) throws -> [WorkflowCullingRecord] {
+        try transaction { db in
+            let itemsNow = try items(projectID: projectID)
+            let itemIDs = Set(itemsNow.map(\.id))
+            guard records.count == itemsNow.count, Set(records.map(\.itemID)) == itemIDs,
+                  records.allSatisfy({ $0.projectID == projectID }) else {
+                throw WorkflowError.corruptDatabase("culling analysis does not cover the frozen project scope")
+            }
+            let prior = Dictionary(uniqueKeysWithValues: try cullingRecords(db, projectID: projectID).map { ($0.itemID, $0) })
+            try run(db, "DELETE FROM workflow_culling WHERE project_id=?", [projectID.uuidString])
+            var saved: [WorkflowCullingRecord] = []
+            for proposed in records {
+                var value = proposed
+                if let old = prior[value.itemID] {
+                    value.id = old.id
+                    value.decision = old.decision
+                    value.version = old.version + 1
+                }
+                value.updatedAt = Date()
+                try run(db, "INSERT INTO workflow_culling(id,project_id,item_id,group_key,version,payload) VALUES(?,?,?,?,?,?)",
+                        [value.id.uuidString, projectID.uuidString, value.itemID.uuidString,
+                         value.groupKey, value.version, try Self.data(value)])
+                saved.append(value)
+            }
+            try audit(db, projectID: projectID, runID: nil, old: nil, new: nil,
+                      reason: L(shown: "culling suggestions updated"), actor: .system)
+            return saved.sorted { ($0.groupKey, $0.position) < ($1.groupKey, $1.position) }
+        }
+    }
+
+    func decideCulling(recordID: UUID, expectedVersion: Int, decision: WorkflowCullingDecision,
+                       actor: WorkflowActorKind = .user) throws -> WorkflowCullingRecord {
+        try transaction { db in
+            guard var value = try one(db, "SELECT id,project_id,item_id,group_key,version,payload FROM workflow_culling WHERE id=?", [recordID.uuidString], { try Self.cullingRow($0) }) else {
+                throw WorkflowError.notFound(recordID.uuidString)
+            }
+            guard value.version == expectedVersion else {
+                throw WorkflowError.versionConflict(expected: expectedVersion, actual: value.version)
+            }
+            guard actor == .user else { throw WorkflowError.humanConfirmationRequired(.selectionConfirmed) }
+            value.decision = decision
+            value.version += 1
+            value.updatedAt = Date()
+            try run(db, "UPDATE workflow_culling SET version=?,payload=? WHERE id=?",
+                    [value.version, try Self.data(value), value.id.uuidString])
+            try audit(db, projectID: value.projectID, runID: nil, old: nil, new: nil,
+                      reason: L(shown: "photographer changed culling decision to \(decision.rawValue)"), actor: actor)
+            return value
+        }
+    }
+
+    func acceptCullingSuggestions(projectID: UUID) throws -> [WorkflowCullingRecord] {
+        try transaction { db in
+            let records = try cullingRecords(db, projectID: projectID)
+            guard !records.isEmpty else { throw WorkflowError.notFound(projectID.uuidString) }
+            var saved: [WorkflowCullingRecord] = []
+            for var value in records {
+                value.decision = value.effectiveDecision
+                value.version += 1
+                value.updatedAt = Date()
+                try run(db, "UPDATE workflow_culling SET version=?,payload=? WHERE id=?",
+                        [value.version, try Self.data(value), value.id.uuidString])
+                saved.append(value)
+            }
+            try audit(db, projectID: projectID, runID: nil, old: nil, new: nil,
+                      reason: L(shown: "photographer accepted culling suggestions"), actor: .user)
+            return saved
+        }
+    }
+
+    func clearCullingDecision(recordID: UUID, expectedVersion: Int) throws -> WorkflowCullingRecord {
+        try transaction { db in
+            guard var value = try one(db, "SELECT id,project_id,item_id,group_key,version,payload FROM workflow_culling WHERE id=?", [recordID.uuidString], { try Self.cullingRow($0) }) else {
+                throw WorkflowError.notFound(recordID.uuidString)
+            }
+            guard value.version == expectedVersion else {
+                throw WorkflowError.versionConflict(expected: expectedVersion, actual: value.version)
+            }
+            value.decision = nil
+            value.version += 1
+            value.updatedAt = Date()
+            try run(db, "UPDATE workflow_culling SET version=?,payload=? WHERE id=?",
+                    [value.version, try Self.data(value), value.id.uuidString])
+            try audit(db, projectID: value.projectID, runID: nil, old: nil, new: nil,
+                      reason: L(shown: "photographer restored culling suggestion"), actor: .user)
+            return value
+        }
+    }
+
     func save(_ manifest: DeliveryManifest) throws {
         try transaction { db in
+
             if let runID = manifest.runID {
                 guard let runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else {
                     throw WorkflowError.notFound(runID.uuidString)
@@ -806,6 +938,7 @@ actor WorkflowStore {
             runValue.status = .completed
             runValue.failure = nil
             runValue.endedAt = Date()
+
             try run(db, "UPDATE workflow_run SET status=?,payload=? WHERE id=?",
                     [runValue.status.rawValue, try Self.data(runValue), runValue.id.uuidString])
             let oldStage = project.stage
