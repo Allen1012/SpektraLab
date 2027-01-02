@@ -17,6 +17,7 @@ final class MacLibraryActions {
     var upgradeChange: LibraryAdjustment?
     var clockSelection: ClockSelection?
     var batchSelection: BatchEditSelection?
+    var workflowSelection: WorkflowProjectSelection?
 
     func pasteCombination(_ clip: SettingsClip, frames: [LibraryFrame.ID], model: AppServices) {
         _ = paste(clip, onto: frames, model: model, stops: stops)
@@ -787,6 +788,9 @@ struct MacLibraryDialogs: ViewModifier {
             }
             .sheet(item: Binding(get: { actions.batchSelection }, set: { actions.batchSelection = $0 })) { chosen in
                 BatchEditSheet(selection: chosen, model: model)
+            }
+            .sheet(item: Binding(get: { actions.workflowSelection }, set: { actions.workflowSelection = $0 })) { chosen in
+                MacWorkflowSheet(selection: chosen, model: model)
             }
             // Delete Variant's question (MacVariantActions.swift), on the same pages.
             .modifier(MacVariantDialogs())

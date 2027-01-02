@@ -1,0 +1,175 @@
+//  MacWorkflowSheet.swift — batch two's deliberately small, user-reachable event workflow.
+
+import SwiftUI
+
+struct WorkflowProjectSelection: Identifiable {
+    let id = UUID()
+    let rows: [MacImage]
+    let revision: Int
+}
+
+struct MacWorkflowSheet: View {
+    let selection: WorkflowProjectSelection
+    let model: AppServices
+    @Environment(\.dismiss) private var dismiss
+    @State private var title = ""
+    @State private var project: WorkflowProject?
+    @State private var presetID: UUID?
+    @State private var recipeID: UUID?
+    @State private var folder: URL?
+    @State private var manifests: [DeliveryManifest] = []
+    @State private var busy = false
+    @State private var error: String?
+
+    private var vertical: WorkflowVerticalService { model.workflowVertical }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                if let project { projectBody(project) }
+                else { createBody }
+                if let error { Text(error).foregroundStyle(.red).font(.footnote) }
+            }
+            .padding(20)
+            .frame(minWidth: 620, minHeight: 520)
+            .navigationTitle(Text(L(shown: "Workflow Project")))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L("Cancel")) { dismiss() }.disabled(busy)
+                }
+            }
+        }
+    }
+
+    private var createBody: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L(shown: "Create an event workflow from the selected photographs."))
+            TextField(L(shown: "Project Name"), text: $title)
+                .textFieldStyle(.roundedBorder)
+            photoList(selection.rows.map { row in
+                WorkflowPhotoSnapshot(reference: row.fileName, sourceFingerprint: row.url.path,
+                                      capturedAt: row.captureDate, metadata: ["fileName": row.fileName])
+            })
+            Button(L(shown: "Create Project")) { perform(createProject) }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selection.rows.count < 2)
+        }
+    }
+
+    @ViewBuilder
+    private func projectBody(_ value: WorkflowProject) -> some View {
+        Text(value.title).font(.title2.bold())
+        Text(L(shown: "Stage: \(value.stage.rawValue)"))
+            .font(.caption).foregroundStyle(.secondary)
+        photoList(value.photoSnapshot)
+        Divider()
+        switch value.stage {
+        case .created:
+            Text(L(shown: "Review the frozen photographs before confirming the selection."))
+            Button(L(shown: "Confirm Selection")) { perform(confirmSelection) }
+                .buttonStyle(.borderedProminent).disabled(busy)
+        case .selectionConfirmed, .batchProcessing:
+            Picker(L("Edit Combinations"), selection: $presetID) {
+                Text(L(shown: "Choose a combination")).tag(UUID?.none)
+                ForEach(model.presets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
+            }
+            Button(value.stage == .batchProcessing ? L(shown: "Retry Combination") : L(shown: "Apply Combination")) {
+                perform(applyCombination)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(busy || presetID == nil)
+        case .exportReview, .exporting:
+            Picker(L(shown: "Export Recipe"), selection: $recipeID) {
+                Text(L(shown: "Choose an export recipe")).tag(UUID?.none)
+                ForEach(model.recipes.recipes.filter { $0.destination == .files }) { recipe in
+                    Text(recipe.title ?? recipe.format.rawValue).tag(Optional(recipe.id))
+                }
+            }
+            HStack {
+                Button(L("Choose Folder…")) { perform(chooseFolder) }
+                Text(folder?.path ?? L(shown: "No folder selected"))
+                    .lineLimit(1).truncationMode(.middle).font(.caption)
+            }
+            Button(value.stage == .exporting ? L(shown: "Retry Export") : L("Export")) { perform(exportProject) }
+                .buttonStyle(.borderedProminent)
+                .disabled(busy || recipeID == nil || folder == nil)
+            if !manifests.isEmpty { deliveryList }
+        case .delivered:
+            Text(L(shown: "Delivered")).font(.headline)
+            deliveryList
+            Button(L("Done")) { dismiss() }.buttonStyle(.borderedProminent)
+        default:
+            ProgressView().controlSize(.small)
+            Text(L(shown: "This minimal workflow is processing its current step."))
+        }
+    }
+
+    private func photoList(_ photos: [WorkflowPhotoSnapshot]) -> some View {
+        List(photos.indices, id: \.self) { index in
+            let photo = photos[index]
+            HStack {
+                Text("\(index + 1)").monospacedDigit().foregroundStyle(.secondary)
+                Text(photo.metadata["fileName"] ?? photo.reference).lineLimit(1)
+            }
+        }
+        .frame(minHeight: 180)
+    }
+
+    private var deliveryList: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(manifests, id: \.id) { manifest in
+                Text(L(shown: "\(manifest.files.count) files · \(manifest.failures.count) failures"))
+                    .font(.caption)
+            }
+        }
+    }
+
+    private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task { @MainActor in
+            defer { busy = false }
+            do { try await operation() }
+            catch is CancellationError { error = L(shown: "Cancelled") }
+            catch { self.error = error.localizedDescription }
+        }
+    }
+
+    @MainActor
+    private func createProject() async throws {
+        guard model.macLibrary.sourceRevision == selection.revision,
+              selection.rows.allSatisfy({ row in model.macLibrary.images.contains { $0.id == row.id } }) else {
+            throw MacWorkflowVerticalAdapter.Error.sourceChanged
+        }
+        let photos = try selection.rows.map(MacWorkflowVerticalAdapter.snapshot)
+        let sourceID = selection.rows.first?.id.source.uuidString ?? ""
+        project = try await vertical.createEventProject(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                        sourceID: sourceID, photos: photos)
+    }
+
+    @MainActor
+    private func confirmSelection() async throws {
+        guard let id = project?.id else { return }
+        project = try await vertical.confirmSelection(projectID: id)
+    }
+
+    @MainActor
+    private func applyCombination() async throws {
+        guard let id = project?.id, let presetID else { return }
+        project = try await vertical.approveAndApplyCombination(projectID: id, presetID: presetID)
+    }
+
+    @MainActor
+    private func chooseFolder() async throws {
+        folder = await MacOpenPanel.chooseFolder(over: nil)
+    }
+
+    @MainActor
+    private func exportProject() async throws {
+        guard let id = project?.id, let recipeID, let folder else { return }
+        _ = try await vertical.approveExport(projectID: id, recipeID: recipeID, folder: folder)
+        project = try await model.workflow.project(id)
+        manifests = try await vertical.deliveries(projectID: id)
+    }
+}

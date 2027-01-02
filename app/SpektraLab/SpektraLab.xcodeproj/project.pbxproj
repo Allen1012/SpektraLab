@@ -1107,6 +1107,7 @@
 				0B6276A380BD74C13A89E90D /* MacSettingsSupporters.swift */,
 				84A5FB360F6CB67F06087A7B /* MacSettingsWatermarks.swift */,
 				D2D91492B5196DDFFE31A217 /* SettingsWindowRoot.swift */,
+				7598D8897A1392ABB243EC72 /* MacWorkflowSheet.swift */,
 				BB37CE1D2FB9FB550F5042E2 /* MacWorkflowVerticalAdapter.swift */,
 				16E0093FB8EA7FE5616A593D /* Adjustments.swift */,
 				B41176BB14F23CA40ADB0C2F /* AdobeLook.swift */,
@@ -1396,6 +1397,7 @@
 		75336A09B29F10FE098C4539 /* DigitalDecode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DigitalDecode.swift; sourceTree = "<group>"; };
 		7567E327C358EF0B421399E6 /* MacExportWatermarkControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10A595BD8B54B99927E32A08 /* MacExportWatermarkControls.swift */; };
 		758E54DAA98B7B40C82AF0F8 /* CropStage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0369904EA89C422A48059347 /* CropStage.swift */; };
+		7598D8897A1392ABB243EC72 /* MacWorkflowSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = F94489439524CD23F6CCD6A4 /* MacWorkflowSheet.swift */; };
 		75ABA2572C3B093CF9626E88 /* RepairDetect.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BA2DE92CE25E5EE3B4A64D /* RepairDetect.swift */; };
 		75C838BC48226ABBC08E86FF /* MaskPopovers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaskPopovers.swift; sourceTree = "<group>"; };
 		767C0B01F030CE626C690DA6 /* MacStockGridHandCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5954F2E98A891FFF7927389F /* MacStockGridHandCheck.swift */; };
@@ -1680,6 +1682,7 @@
 		96CE10A8D39555A8848781EF /* Workflow */ = {
 			isa = PBXGroup;
 			children = (
+				F94489439524CD23F6CCD6A4 /* MacWorkflowSheet.swift */,
 				F2D83BEA8185520A7C3E4462 /* MacWorkflowVerticalAdapter.swift */,
 			);
 			path = Workflow;
@@ -2677,6 +2680,7 @@
 		F907D32878BF2F01386214F6 /* AgentWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 552FC62CD932EB1BF35E2B1D /* AgentWire.swift */; };
 		F93D1D3D983C8E739EAFE157 /* WindowToolbar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowToolbar.swift; sourceTree = "<group>"; };
 		F93E4E7CBE3EF9315628F0DE /* LayerShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D3FEED169D726C85FB9D43D /* LayerShelf.swift */; };
+		F94489439524CD23F6CCD6A4 /* MacWorkflowSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacWorkflowSheet.swift; sourceTree = "<group>"; };
 		F9B3A9DF21B33E15C318AB7A /* MacMaskFlatCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacMaskFlatCheck.swift; sourceTree = "<group>"; };
 		F9C5D986E0DC2D1ED45ADEBF /* CropGuides.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropGuides.swift; sourceTree = "<group>"; };
 		F9E11AE867B58EF93E162646 /* RawBlack.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B896AB6571DA424CC845447 /* RawBlack.swift */; };

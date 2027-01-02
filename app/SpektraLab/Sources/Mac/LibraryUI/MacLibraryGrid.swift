@@ -405,6 +405,12 @@ struct MacLibraryGrid: View {
                     Label(L("Batch Edit…"), systemImage: "slider.horizontal.3")
                 }
                 .disabled(store.adjustmentHistory.busy || MacBatchDevelop.shared.isRunning)
+                Button {
+                    MacLibraryActions.shared.workflowSelection = WorkflowProjectSelection(rows: chosen, revision: store.sourceRevision)
+                } label: {
+                    Label(L(shown: "Create Workflow Project…"), systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .disabled(chosen.count < 2 || store.adjustmentHistory.busy || MacBatchDevelop.shared.isRunning || MacExportRun.shared.isRunning)
                 let picked = browser.picked(in: rows)
                 Button {
                     var seen = Set<String>()
