@@ -67,7 +67,9 @@ private struct V1Fixture {
                          "schema v1 audit survives migration")
             check.expect(oldAudits.first?.oldRunStatus == nil && oldAudits.first?.newRunStatus == nil,
                          "new audit status columns are null for legacy rows")
-            check.expect(try databaseVersion(at: url) == 2, "schema v1 migrates to user_version 2")
+            check.expect(try databaseVersion(at: url) == 3, "schema v1 migrates to user_version 3")
+            check.expect(try columnCount(at: url, table: "workflow_culling", column: "item_id") == 1,
+                         "schema v3 adds the culling persistence table")
             check.expect(try columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 1
                          && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
                          "migration adds each audit status column once")
@@ -80,10 +82,10 @@ private struct V1Fixture {
             let reopened = WorkflowStore(url: url)
             check.expect(try await reopened.project(fixture.project.id)?.stage == .cullingReady,
                          "second open reads migrated data without repeating migration")
-            check.expect(try databaseVersion(at: url) == 2
+            check.expect(try databaseVersion(at: url) == 3
                          && columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 1
                          && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
-                         "second open keeps user_version 2 and does not duplicate columns")
+                         "second open keeps user_version 3 and does not duplicate columns")
         } catch { check.failure("schema v1 migration", error) }
     }
 
@@ -121,7 +123,7 @@ private struct V1Fixture {
                              && migratedCheckpoint == fixture.checkpoint
                              && migratedAudits.count == 1,
                              "\(point.rawValue) normal retry migrates and reads all legacy data")
-                check.expect(try databaseVersion(at: url) == 2, "\(point.rawValue) normal retry reaches user_version 2")
+                check.expect(try databaseVersion(at: url) == 3, "\(point.rawValue) normal retry reaches user_version 3")
             } catch { check.failure("\(point.rawValue) migration rollback", error) }
         }
     }

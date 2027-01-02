@@ -11,7 +11,7 @@ private struct CullingCheck {
 
 @main
 struct WorkflowCullingSelfTest {
-    static func main() {
+    static func main() async {
         var check = CullingCheck()
         let base = Date(timeIntervalSince1970: 1_000)
         let project = WorkflowProject(title: "Event", kind: .event, sourceID: "catalog", photoSnapshot: [])
@@ -62,6 +62,42 @@ struct WorkflowCullingSelfTest {
             print("  FAILED: culling rules threw \(error)")
             check.failed += 1
         }
+        do {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("workflow-culling-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let store = WorkflowStore(url: root.appendingPathComponent("workflow.sqlite"), cleanupDirectory: root)
+            let storedProject = WorkflowProject(id: project.id, title: project.title, kind: .event,
+                                                sourceID: "catalog", photoSnapshot: items.map(\.photo))
+            _ = try await store.create(storedProject, items: items)
+            let proposed = try WorkflowEventCullingRules.analyze(project: storedProject, items: items)
+            let saved = try await store.replaceCulling(projectID: storedProject.id, records: proposed)
+            let persistedCount = try await store.cullingRecords(projectID: storedProject.id).count
+            check.expect(saved.count == items.count && persistedCount == items.count,
+                         "complete deterministic analysis is persisted")
+            let target = saved.first!
+            let decided = try await store.decideCulling(recordID: target.id, expectedVersion: target.version, decision: .keep)
+            check.expect(decided.decision == .keep && decided.version == target.version + 1,
+                         "photographer decision is versioned")
+            let rerun = try await store.replaceCulling(projectID: storedProject.id, records: proposed)
+            let kept = rerun.first { $0.itemID == target.itemID }
+            check.expect(kept?.decision == .keep && kept?.version == decided.version + 1,
+                         "rule rerun preserves the photographer decision")
+            do {
+                _ = try await store.decideCulling(recordID: target.id, expectedVersion: target.version, decision: .reject)
+                check.expect(false, "stale culling decision cannot overwrite a newer decision")
+            } catch WorkflowError.versionConflict {
+                check.expect(true, "stale culling decision cannot overwrite a newer decision")
+            }
+            try await store.delete(projectID: storedProject.id)
+            let remaining = try await store.cullingRecords(projectID: storedProject.id)
+            check.expect(remaining.isEmpty,
+                         "deleting a workflow project cascades only its culling records")
+        } catch {
+            print("  FAILED: culling persistence threw \(error)")
+            check.failed += 1
+        }
+
         do {
             let product = WorkflowProject(title: "Product", kind: .product, productKind: .standardProduct,
                                           sourceID: "catalog", photoSnapshot: [])

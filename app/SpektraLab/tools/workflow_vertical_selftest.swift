@@ -90,7 +90,7 @@ struct WorkflowVerticalSelfTest {
             check.expect(project.stage == .created, "project starts at created")
             check.expect(try await vertical.photos(projectID: project.id) == photos, "project reopens its frozen photo scope")
 
-            project = try await vertical.confirmSelection(projectID: project.id)
+            project = try await prepareSelection(project: project, workflow: workflow, vertical: vertical)
             check.expect(project.stage == .selectionConfirmed, "photographer confirmation reaches selectionConfirmed")
             let selectionAudits = try await workflow.audits(projectID: project.id)
             check.expect(selectionAudits.contains { $0.newStage == .selectionConfirmed && $0.actor == .user },
@@ -154,6 +154,8 @@ struct WorkflowVerticalSelfTest {
                 WorkflowPhotoSnapshot(reference: "photo-b", sourceFingerprint: "sha-b")
             ]
             var project = try await vertical.createEventProject(title: "Failure", sourceID: "catalog", photos: photos)
+            _ = try await workflow.analyzeEventCulling(projectID: project.id)
+            _ = try await workflow.acceptCullingSuggestions(projectID: project.id)
             await workflow.store.injectFailure(.audit)
             do {
                 _ = try await vertical.confirmSelection(projectID: project.id)
@@ -169,7 +171,7 @@ struct WorkflowVerticalSelfTest {
             } catch WorkflowVerticalError.wrongStage {
                 check.expect(true, "batch edit cannot skip selection confirmation")
             }
-            project = try await vertical.confirmSelection(projectID: project.id)
+            project = try await prepareSelection(project: project, workflow: workflow, vertical: vertical)
             let presetID = UUID()
             await workflow.store.injectFailure(.audit)
             do {
@@ -251,7 +253,7 @@ struct WorkflowVerticalSelfTest {
             ]
 
             var concurrent = try await vertical.createEventProject(title: "Concurrent Edit", sourceID: "catalog", photos: photos)
-            concurrent = try await vertical.confirmSelection(projectID: concurrent.id)
+            concurrent = try await prepareSelection(project: concurrent, workflow: workflow, vertical: vertical)
             let concurrentPreset = UUID()
             adapter.waitForApplyCancellation = true
             let firstEdit = Task { try await vertical.approveAndApplyCombination(projectID: concurrent.id, presetID: concurrentPreset) }
@@ -275,7 +277,7 @@ struct WorkflowVerticalSelfTest {
             adapter.waitForApplyCancellation = false
 
             var project = try await vertical.createEventProject(title: "Cancellation", sourceID: "catalog", photos: photos)
-            project = try await vertical.confirmSelection(projectID: project.id)
+            project = try await prepareSelection(project: project, workflow: workflow, vertical: vertical)
             project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
             adapter.waitForCancellation = true
             let task = Task { try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root) }
@@ -306,5 +308,13 @@ struct WorkflowVerticalSelfTest {
             } catch { check.failure("manifest project/run ownership", error) }
             try await workflow.cancel(runID: otherRun.id)
         } catch { check.failure("vertical cancellation and manifest ownership", error) }
+    }
+
+    @MainActor
+    private static func prepareSelection(project: WorkflowProject, workflow: WorkflowService,
+                                         vertical: WorkflowVerticalService) async throws -> WorkflowProject {
+        _ = try await workflow.analyzeEventCulling(projectID: project.id)
+        _ = try await workflow.acceptCullingSuggestions(projectID: project.id)
+        return try await vertical.confirmSelection(projectID: project.id)
     }
 }
