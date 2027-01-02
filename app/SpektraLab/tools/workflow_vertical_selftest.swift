@@ -154,6 +154,15 @@ struct WorkflowVerticalSelfTest {
                 WorkflowPhotoSnapshot(reference: "photo-b", sourceFingerprint: "sha-b")
             ]
             var project = try await vertical.createEventProject(title: "Failure", sourceID: "catalog", photos: photos)
+            await workflow.store.injectFailure(.audit)
+            do {
+                _ = try await vertical.confirmSelection(projectID: project.id)
+                check.expect(false, "selection confirmation rolls back every internal stage on audit failure")
+            } catch WorkflowError.injectedFailure {
+                check.expect(try await workflow.project(project.id)?.stage == .created,
+                             "selection confirmation rolls back every internal stage on audit failure")
+            } catch { check.failure("selection confirmation atomic advance", error) }
+            await workflow.store.injectFailure(nil)
             do {
                 _ = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
                 check.expect(false, "batch edit cannot skip selection confirmation")
@@ -162,6 +171,17 @@ struct WorkflowVerticalSelfTest {
             }
             project = try await vertical.confirmSelection(projectID: project.id)
             let presetID = UUID()
+            await workflow.store.injectFailure(.audit)
+            do {
+                _ = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
+                check.expect(false, "combination approval rolls back every internal stage on audit failure")
+            } catch WorkflowError.injectedFailure {
+                check.expect(try await workflow.project(project.id)?.stage == .selectionConfirmed,
+                             "combination approval rolls back every internal stage on audit failure")
+            } catch { check.failure("combination approval atomic advance", error) }
+            await workflow.store.injectFailure(nil)
+            let approvedCombination = Data("approved-A".utf8)
+            adapter.combinationData = approvedCombination
             adapter.applyError = WorkflowVerticalError.deliveryFailed(["edit failed"])
             do {
                 _ = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
@@ -172,8 +192,10 @@ struct WorkflowVerticalSelfTest {
             check.expect(try await workflow.project(project.id)?.stage == .batchProcessing,
                          "failed batch edit stays at its retryable processing stage")
             adapter.applyError = nil
-            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
-            check.expect(project.stage == .exportReview, "same public entry retries a failed batch edit")
+            adapter.combinationData = Data("changed-B".utf8)
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: nil)
+            check.expect(project.stage == .exportReview && adapter.appliedSnapshot == approvedCombination,
+                         "retry reuses the originally approved combination snapshot")
 
             let recipeID = UUID()
             adapter.exportResult = WorkflowDeliveryResult(outputSnapshot: adapter.recipeData, files: ["/delivery/a.jpg"],
