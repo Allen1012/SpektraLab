@@ -22,6 +22,11 @@ private enum SQLiteValue {
     case text(String), integer(Int64), real(Double), blob(Data), null
 }
 
+
+private struct V3Fixture {
+    let base: V1Fixture
+    let culling: WorkflowCullingRecord
+}
 private struct V1Fixture {
     let project: WorkflowProject
     let item: WorkflowItem
@@ -40,6 +45,7 @@ private struct V1Fixture {
         var check = WorkflowCheck()
         await checkMigration(root: root, check: &check)
         await checkMigrationV2(root: root, check: &check)
+        await checkMigrationV3(root: root, check: &check)
         await checkMigrationRollback(root: root, check: &check)
         await checkUnknownEnums(root: root, check: &check)
         await checkCorruptionClassification(root: root, check: &check)
@@ -132,6 +138,44 @@ private struct V1Fixture {
             check.expect(retriedProject == fixture.project && retriedVersion == 4,
                          "schema v2 migration succeeds after rollback")
         } catch { check.failure("schema v2 migration rollback", error) }
+    }
+
+    @MainActor
+    private static func checkMigrationV3(root: URL, check: inout WorkflowCheck) async {
+        let url = root.appendingPathComponent("migration-v3.sqlite")
+        do {
+            let fixture = try createV3Fixture(at: url)
+            let store = WorkflowStore(url: url)
+            let project = try await store.project(fixture.base.project.id)
+            let records = try await store.cullingRecords(projectID: fixture.base.project.id)
+            check.expect(project == fixture.base.project && records == [fixture.culling],
+                         "schema v3 project and culling decision survive migration")
+            check.expect(try databaseVersion(at: url) == 4
+                         && columnCount(at: url, table: "workflow_combination_scope", column: "preset_id") == 1,
+                         "schema v3 migrates to v4 and adds combination scope table")
+        } catch { check.failure("schema v3 migration", error) }
+
+        let rollbackURL = root.appendingPathComponent("migration-v3-rollback.sqlite")
+        do {
+            let fixture = try createV3Fixture(at: rollbackURL)
+            let failing = WorkflowStore(url: rollbackURL)
+            await failing.injectFailure(.migrationVersion)
+            do {
+                _ = try await failing.project(fixture.base.project.id)
+                check.expect(false, "schema v3 migration version fault is raised")
+            } catch WorkflowError.injectedFailure {
+                check.expect(true, "schema v3 migration version fault is raised")
+            } catch { check.failure("schema v3 migration fault", error) }
+            check.expect(try databaseVersion(at: rollbackURL) == 3
+                         && columnCount(at: rollbackURL, table: "workflow_combination_scope", column: "preset_id") == 0
+                         && rowCountAtURL(rollbackURL, table: "workflow_culling") == 1,
+                         "schema v3 migration failure preserves version and culling data")
+            let retry = WorkflowStore(url: rollbackURL)
+            let records = try await retry.cullingRecords(projectID: fixture.base.project.id)
+            let retriedVersion = try databaseVersion(at: rollbackURL)
+            check.expect(records == [fixture.culling] && retriedVersion == 4,
+                         "schema v3 migration succeeds after rollback")
+        } catch { check.failure("schema v3 migration rollback", error) }
     }
 
     @MainActor
@@ -706,6 +750,25 @@ private struct V1Fixture {
         return fixture
     }
 
+    private static func createV3Fixture(at url: URL) throws -> V3Fixture {
+        let base = try createV2Fixture(at: url)
+        let record = WorkflowCullingRecord(projectID: base.project.id, itemID: base.item.id,
+                                           groupKey: "000000-v3", position: 0,
+                                           suggestion: .keep, reasons: [.groupRepresentative],
+                                           decision: .keep, ruleVersion: "event-v1", version: 2,
+                                           updatedAt: Date(timeIntervalSince1970: 900))
+        let data = try JSONEncoder().encode(record)
+        try withDatabase(at: url) { db in
+            try exec(db, "CREATE TABLE workflow_culling(id TEXT PRIMARY KEY NOT NULL, project_id TEXT NOT NULL REFERENCES workflow_project(id) ON DELETE CASCADE, item_id TEXT NOT NULL REFERENCES workflow_item(id) ON DELETE CASCADE, group_key TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL, UNIQUE(project_id,item_id))")
+            try execute(db, sql: "INSERT INTO workflow_culling(id,project_id,item_id,group_key,version,payload) VALUES(?,?,?,?,?,?)",
+                        values: [.text(record.id.uuidString), .text(record.projectID.uuidString),
+                                 .text(record.itemID.uuidString), .text(record.groupKey),
+                                 .integer(Int64(record.version)), .blob(data)])
+            try exec(db, "PRAGMA user_version = 3")
+        }
+        return V3Fixture(base: base, culling: record)
+    }
+
     private static func mutatePayload(at url: URL, table: String, id: UUID, values: [String: String]) throws {
         try withDatabase(at: url) { db in
             var stmt: OpaquePointer?
@@ -767,6 +830,10 @@ private struct V1Fixture {
             guard step == SQLITE_DONE else { throw sqliteError(db) }
             return count
         }
+    }
+
+    private static func rowCountAtURL(_ url: URL, table: String) throws -> Int {
+        try withDatabase(at: url) { try rowCount($0, table: table) }
     }
 
     private static func rowCount(_ db: OpaquePointer, table: String) throws -> Int {
