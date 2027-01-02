@@ -198,6 +198,17 @@ struct WorkflowVerticalSelfTest {
                          "retry reuses the originally approved combination snapshot")
 
             let recipeID = UUID()
+            await workflow.store.injectFailure(.audit)
+            do {
+                _ = try await vertical.approveExport(projectID: project.id, recipeID: recipeID, folder: root)
+                check.expect(false, "export approval and run creation roll back together on audit failure")
+            } catch WorkflowError.injectedFailure {
+                let rolledBackProject = try await workflow.project(project.id)
+                let rolledBackRun = try await workflow.latestRun(projectID: project.id, operation: "export")
+                check.expect(rolledBackProject?.stage == .exportReview && rolledBackRun == nil,
+                             "export approval and run creation roll back together on audit failure")
+            } catch { check.failure("export approval atomic begin", error) }
+            await workflow.store.injectFailure(nil)
             adapter.exportResult = WorkflowDeliveryResult(outputSnapshot: adapter.recipeData, files: ["/delivery/a.jpg"],
                                                           failures: ["photo-b: failed"])
             do {
@@ -220,8 +231,10 @@ struct WorkflowVerticalSelfTest {
             check.expect(completed.failures.isEmpty && deliveredProject?.stage == .delivered,
                          "same public entry retries failed export and reaches delivered")
             let attempts = try await vertical.deliveries(projectID: project.id)
-            check.expect(attempts.count == 2 && attempts[0].runID != attempts[1].runID,
-                         "changing destination preserves the first attempt and creates a new run")
+            let finalSnapshot = (try? JSONSerialization.jsonObject(with: attempts.last?.outputSnapshot ?? Data())) as? [String: Any]
+            check.expect(attempts.count == 2 && attempts[0].runID == attempts[1].runID
+                         && finalSnapshot?["destinationPath"] as? String == root.standardizedFileURL.path,
+                         "retry preserves the approved destination and reuses the failed run")
         } catch { check.failure("vertical confirmation and failure boundaries", error) }
     }
 
