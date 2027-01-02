@@ -598,6 +598,14 @@ actor WorkflowStore {
 
     func save(_ manifest: DeliveryManifest) throws {
         try transaction { db in
+            if let runID = manifest.runID {
+                guard let runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else {
+                    throw WorkflowError.notFound(runID.uuidString)
+                }
+                guard runValue.projectID == manifest.projectID else {
+                    throw WorkflowError.corruptDatabase("delivery manifest project disagrees with its run")
+                }
+            }
             try run(db, "INSERT INTO delivery_manifest(id,project_id,run_id,payload) VALUES(?,?,?,?)",
                     [manifest.id.uuidString, manifest.projectID.uuidString, manifest.runID?.uuidString as Any, try Self.data(manifest)])
         }

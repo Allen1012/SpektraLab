@@ -18,8 +18,10 @@ struct MacWorkflowSheet: View {
     @State private var recipeID: UUID?
     @State private var folder: URL?
     @State private var manifests: [DeliveryManifest] = []
+    @State private var existingProjects: [WorkflowProject] = []
     @State private var busy = false
     @State private var error: String?
+    @State private var operationTask: Task<Void, Never>?
 
     private var vertical: WorkflowVerticalService { model.workflowVertical }
 
@@ -35,9 +37,15 @@ struct MacWorkflowSheet: View {
             .navigationTitle(Text(L(shown: "Workflow Project")))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("Cancel")) { dismiss() }.disabled(busy)
+                    if busy {
+                        Button(L(shown: "Stop"), role: .destructive) { operationTask?.cancel() }
+                    } else {
+                        Button(L("Cancel")) { dismiss() }
+                    }
                 }
             }
+            .task { await loadExistingProjects() }
+            .onDisappear { operationTask?.cancel() }
         }
     }
 
@@ -53,6 +61,22 @@ struct MacWorkflowSheet: View {
             Button(L(shown: "Create Project")) { perform(createProject) }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selection.rows.count < 2)
+            if !existingProjects.isEmpty {
+                Divider()
+                Text(L(shown: "Continue a Workflow Project")).font(.headline)
+                ForEach(existingProjects) { existing in
+                    Button {
+                        perform { try await openProject(existing.id) }
+                    } label: {
+                        HStack {
+                            Text(existing.title)
+                            Spacer()
+                            Text(existing.stage.rawValue).foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
         }
     }
 
@@ -128,12 +152,34 @@ struct MacWorkflowSheet: View {
         guard !busy else { return }
         busy = true
         error = nil
-        Task { @MainActor in
-            defer { busy = false }
+        operationTask = Task { @MainActor in
+            defer { busy = false; operationTask = nil }
             do { try await operation() }
             catch is CancellationError { error = L(shown: "Cancelled") }
             catch { self.error = error.localizedDescription }
+            if let id = project?.id { await reloadProject(id) }
+            await loadExistingProjects()
         }
+    }
+
+    @MainActor
+    private func loadExistingProjects() async {
+        existingProjects = ((try? await model.workflow.projects()) ?? [])
+            .filter { $0.kind == .event && $0.stage != .delivered }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    @MainActor
+    private func reloadProject(_ id: UUID) async {
+        if let current = try? await model.workflow.project(id) { project = current }
+        if let saved = try? await vertical.deliveries(projectID: id) { manifests = saved }
+    }
+
+    @MainActor
+    private func openProject(_ id: UUID) async throws {
+        guard let current = try await model.workflow.project(id) else { throw WorkflowError.notFound(id.uuidString) }
+        project = current
+        manifests = try await vertical.deliveries(projectID: id)
     }
 
     @MainActor

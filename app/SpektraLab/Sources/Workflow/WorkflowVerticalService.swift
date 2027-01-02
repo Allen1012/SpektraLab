@@ -28,12 +28,22 @@ protocol WorkflowVerticalAdapter: AnyObject {
     func export(photoReferences: [String], recipeSnapshot: Data, folder: URL) async throws -> WorkflowDeliveryResult
 }
 
-enum WorkflowVerticalError: Error, Equatable, Sendable {
+enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
     case emptyProject
     case insufficientPhotos(minimum: Int)
     case wrongProjectKind
     case wrongStage(expected: WorkflowStage, actual: WorkflowStage)
     case deliveryFailed([String])
+
+    var errorDescription: String? {
+        switch self {
+        case .emptyProject: L(shown: "Choose photographs before creating a workflow project.")
+        case .insufficientPhotos(let minimum): L(shown: "Choose at least \(minimum) photographs for this workflow.")
+        case .wrongProjectKind: L(shown: "This workflow project uses another template.")
+        case .wrongStage(let expected, let actual): L(shown: "Workflow stage is \(actual.rawValue), expected \(expected.rawValue).")
+        case .deliveryFailed(let failures): L(shown: "Some files were not delivered: \(failures.joined(separator: "; "))")
+        }
+    }
 }
 
 @MainActor

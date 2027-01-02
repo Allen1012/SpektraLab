@@ -4,7 +4,7 @@ import Foundation
 
 @MainActor
 final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
-    enum Error: Swift.Error, Equatable {
+    enum Error: Swift.Error, Equatable, LocalizedError {
         case invalidReference
         case sourceChanged
         case unavailablePhotos([String])
@@ -13,6 +13,19 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         case recipeMissing
         case recipeNotFileDestination
         case exportRefused
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidReference: L(shown: "The workflow photo reference could not be read.")
+            case .sourceChanged: L(shown: "Open the project's library source and try again.")
+            case .unavailablePhotos(let names): L(shown: "Some workflow photographs are unavailable: \(names.joined(separator: ", "))")
+            case .presetMissing: L(shown: "The approved edit combination is no longer available.")
+            case .batchReviewFailed(let reason): reason
+            case .recipeMissing: L(shown: "The approved export recipe is no longer available.")
+            case .recipeNotFileDestination: L(shown: "Choose an export recipe that saves to files.")
+            case .exportRefused: L(shown: "Export is busy or the selected photographs cannot be exported.")
+            }
+        }
     }
 
     private struct PhotoReference: Codable, Equatable {
@@ -80,6 +93,12 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         try await batch.apply(plan, model: model)
     }
 
+    private static func uncancellableDelay() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) { continuation.resume() }
+        }
+    }
+
     func export(photoReferences: [String], recipeSnapshot: Data, folder: URL) async throws -> WorkflowDeliveryResult {
         guard let model else { throw Error.sourceChanged }
         let rows = try rows(photoReferences: photoReferences)
@@ -95,16 +114,20 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         if run.isFinished { run.reset() }
         guard run.start(frames, recipe: recipe, folder: folder, exporter: model.exporter,
                         pictureIDs: Set(rows.map(\.id))) else { throw Error.exportRefused }
-        try await withTaskCancellationHandler {
-            while run.isRunning {
-                try Task.checkCancellation()
-                try await Task.sleep(for: .milliseconds(25))
+        do {
+            try await withTaskCancellationHandler {
+                while run.isRunning {
+                    try Task.checkCancellation()
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+            } onCancel: {
+                Task { @MainActor in run.stop() }
             }
-        } onCancel: {
-            Task { @MainActor in run.stop() }
+        } catch is CancellationError {
+            // A cancelled task cannot use Task.sleep for this wait: it would throw immediately.
+            while run.isRunning { await Self.uncancellableDelay() }
+            throw CancellationError()
         }
-        while run.isRunning { try await Task.sleep(for: .milliseconds(25)) }
-        try Task.checkCancellation()
         let files = run.lines.compactMap { line -> String? in
             if case .saved(let url) = line.state { return url.path }
             return nil
