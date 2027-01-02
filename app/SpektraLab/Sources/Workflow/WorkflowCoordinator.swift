@@ -42,10 +42,17 @@ actor WorkflowCoordinator {
     func complete(runID: UUID, itemID: UUID, expectedVersion: Int) async throws {
         guard let run = try await store.run(id: runID), run.status == .running else { throw WorkflowError.invalidRunTransition(from: (try await store.run(id: runID))?.status ?? .notStarted, to: .completed) }
         let all = try await store.items(projectID: run.projectID)
-        guard var item = all.first(where: { $0.id == itemID }) else { throw WorkflowError.notFound(itemID.uuidString) }
+        guard let item = all.first(where: { $0.id == itemID }) else { throw WorkflowError.notFound(itemID.uuidString) }
         guard run.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: run.itemVersions[itemID] ?? -1, actual: expectedVersion) }
-        item.state = .completed; item.failure = nil
+        guard item.version == expectedVersion else { throw WorkflowError.versionConflict(expected: expectedVersion, actual: item.version) }
         _ = try await store.completeItem(runID: runID, itemID: itemID, expectedVersion: expectedVersion, reason: L(shown: "item completed"))
+    }
+
+    /// Finishes a run after all frozen items are complete, then releases the project for another run.
+    func finish(runID: UUID) async throws -> WorkflowRun {
+        let finished = try await store.completeRun(runID: runID, reason: L(shown: "run completed"))
+        activeProjects.remove(finished.projectID)
+        return finished
     }
 
     func fail(runID: UUID, itemID: UUID, expectedVersion: Int, kind: WorkflowFailureKind) async throws {

@@ -128,9 +128,18 @@ final class AppServices {
         // snapshot harness's are a scratch folder of their own, gone with the run.
         watermarks = WatermarkStore(folder: realLibrary && persists ? WatermarkStore.folder(in: ImportService.root) : nil)
         watermarkRecipes = WatermarkRecipeStore(url: realLibrary && persists ? ImportService.root.appendingPathComponent(WatermarkRecipeStore.fileName) : nil)
-        let workflowURL = realLibrary && persists ? WorkflowStore.file(in: ImportService.root)
-            : FileManager.default.temporaryDirectory.appendingPathComponent("SpektraLab-Workflow-\(UUID().uuidString).sqlite")
-        workflow = WorkflowService(url: workflowURL)
+        let workflowDirectory: URL?
+        let workflowURL: URL
+        if realLibrary && persists {
+            workflowDirectory = nil
+            workflowURL = WorkflowStore.file(in: ImportService.root)
+        } else {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SpektraLab-Workflow-\(UUID().uuidString)", isDirectory: true)
+            workflowDirectory = directory
+            workflowURL = directory.appendingPathComponent("workflow.sqlite")
+        }
+        workflow = WorkflowService(url: workflowURL, cleanupDirectory: workflowDirectory)
         settings = AppSettings(defaults: persists ? defaults : nil)
         // A LibRaw decode that fell back to Core Image's says so in the log (Settings' RAW decoder, `LibRawDecode`).
         LibRawDecode.report = { message, fields in Log.warn(.engine, message, fields) }

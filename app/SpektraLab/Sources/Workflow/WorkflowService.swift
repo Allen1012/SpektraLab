@@ -7,43 +7,117 @@ import Observation
 @Observable
 final class WorkflowService {
     let store: WorkflowStore
-    @ObservationIgnored let coordinator: WorkflowCoordinator
+    @ObservationIgnored private let coordinator: WorkflowCoordinator
+    @ObservationIgnored private var recoveryTask: Task<[WorkflowRun], Error>?
     private(set) var recovery: [WorkflowRun] = []
     private(set) var lastError: WorkflowError?
 
-    init(url: URL) {
-        store = WorkflowStore(url: url)
-        coordinator = WorkflowCoordinator(store: store)
+    init(url: URL, cleanupDirectory: URL? = nil) {
+        let store = WorkflowStore(url: url, cleanupDirectory: cleanupDirectory)
+        let coordinator = WorkflowCoordinator(store: store)
+        self.store = store
+        self.coordinator = coordinator
+        // Start recovery immediately, but every public operation also awaits this same task.
+        recoveryTask = Task { try await coordinator.recoverAfterLaunch() }
+    }
+
+    private func ensureRecovered() async throws {
+        guard let task = recoveryTask else { return }
+        do {
+            recovery = try await task.value
+            lastError = nil
+            recoveryTask = nil
+        } catch let error as WorkflowError {
+            lastError = error
+            throw error
+        } catch {
+            let mapped = WorkflowError.sqlite(error.localizedDescription)
+            lastError = mapped
+            throw mapped
+        }
     }
 
     func recoverAfterLaunch() async {
-        do { recovery = try await coordinator.recoverAfterLaunch(); lastError = nil }
-        catch let error as WorkflowError { lastError = error }
-        catch { lastError = .sqlite(error.localizedDescription) }
+        do { try await ensureRecovered() }
+        catch { /* lastError is set by ensureRecovered; callers inspect it. */ }
     }
 
     func createProject(title: String, kind: WorkflowProjectKind, productKind: WorkflowProductKind? = nil,
                        sourceID: String, photos: [WorkflowPhotoSnapshot]) async throws -> WorkflowProject {
+        try await ensureRecovered()
         let project = WorkflowProject(title: title, kind: kind, productKind: productKind, sourceID: sourceID, photoSnapshot: photos)
         let items = photos.map { WorkflowItem(projectID: project.id, photo: $0) }
         return try await store.create(project, items: items)
     }
 
-    func project(_ id: UUID) async throws -> WorkflowProject? { try await store.project(id) }
-    func projects() async throws -> [WorkflowProject] { try await store.projects() }
-    func audits(projectID: UUID) async throws -> [WorkflowAuditEntry] { try await store.audits(projectID: projectID) }
-    func transition(projectID: UUID, expectedVersion: Int, to stage: WorkflowStage, actor: WorkflowActorKind, reason: String) async throws -> WorkflowProject {
-        try await store.transition(projectID: projectID, expectedVersion: expectedVersion, to: stage, actor: actor, reason: reason)
+    func project(_ id: UUID) async throws -> WorkflowProject? {
+        try await ensureRecovered()
+        return try await store.project(id)
     }
-    func startTestRun(projectID: UUID, operation: String, input: Data, idempotencyKey: String) async throws -> WorkflowRun {
-        let run = try await store.createRun(projectID: projectID, operation: operation, inputSnapshot: input, idempotencyKey: idempotencyKey)
+
+    func projects() async throws -> [WorkflowProject] {
+        try await ensureRecovered()
+        return try await store.projects()
+    }
+
+    func audits(projectID: UUID) async throws -> [WorkflowAuditEntry] {
+        try await ensureRecovered()
+        return try await store.audits(projectID: projectID)
+    }
+
+    func transition(projectID: UUID, expectedVersion: Int, to stage: WorkflowStage,
+                    actor: WorkflowActorKind, reason: String) async throws -> WorkflowProject {
+        try await ensureRecovered()
+        return try await store.transition(projectID: projectID, expectedVersion: expectedVersion,
+                                          to: stage, actor: actor, reason: reason)
+    }
+
+    func startTestRun(projectID: UUID, operation: String, input: Data,
+                      idempotencyKey: String) async throws -> WorkflowRun {
+        try await ensureRecovered()
+        let run = try await store.createRun(projectID: projectID, operation: operation,
+                                            inputSnapshot: input, idempotencyKey: idempotencyKey)
         guard run.status == .notStarted else { return run }
         return try await coordinator.start(runID: run.id)
     }
-    func pause(runID: UUID, payload: Data = Data()) async throws { try await coordinator.pause(runID: runID, payload: payload) }
-    func resume(runID: UUID) async throws -> WorkflowRun { try await coordinator.resume(runID: runID) }
-    func cancel(runID: UUID) async throws { try await coordinator.cancel(runID: runID) }
-    func retryAll(runID: UUID) async throws -> WorkflowRun { try await coordinator.retryAll(runID: runID) }
-    func retryFailed(runID: UUID) async throws -> WorkflowRun { try await coordinator.retryFailed(runID: runID) }
-    func run(_ id: UUID) async throws -> WorkflowRun? { try await store.run(id: id) }
+
+    func pause(runID: UUID, payload: Data = Data()) async throws {
+        try await ensureRecovered()
+        try await coordinator.pause(runID: runID, payload: payload)
+    }
+
+    func resume(runID: UUID) async throws -> WorkflowRun {
+        try await ensureRecovered()
+        return try await coordinator.resume(runID: runID)
+    }
+
+    func cancel(runID: UUID) async throws {
+        try await ensureRecovered()
+        try await coordinator.cancel(runID: runID)
+    }
+
+    func complete(runID: UUID, itemID: UUID, expectedVersion: Int) async throws {
+        try await ensureRecovered()
+        try await coordinator.complete(runID: runID, itemID: itemID, expectedVersion: expectedVersion)
+    }
+
+    func finish(runID: UUID) async throws -> WorkflowRun {
+        try await ensureRecovered()
+        return try await coordinator.finish(runID: runID)
+    }
+
+    func retryAll(runID: UUID) async throws -> WorkflowRun {
+        try await ensureRecovered()
+        return try await coordinator.retryAll(runID: runID)
+    }
+
+    func retryFailed(runID: UUID) async throws -> WorkflowRun {
+        try await ensureRecovered()
+        return try await coordinator.retryFailed(runID: runID)
+    }
+
+    func run(_ id: UUID) async throws -> WorkflowRun? {
+        try await ensureRecovered()
+        return try await store.run(id: id)
+    }
 }
