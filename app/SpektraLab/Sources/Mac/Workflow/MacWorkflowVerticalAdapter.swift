@@ -1,0 +1,99 @@
+//  MacWorkflowVerticalAdapter.swift — the Mac app's real adapter for batch two's minimal workflow.
+
+import Foundation
+
+@MainActor
+final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
+    enum Error: Swift.Error, Equatable {
+        case invalidReference
+        case sourceChanged
+        case unavailablePhotos([String])
+        case presetMissing
+        case batchReviewFailed(String)
+        case recipeMissing
+        case recipeNotFileDestination
+        case exportRefused
+    }
+
+    private struct PhotoReference: Codable, Equatable {
+        var source: UUID
+        var image: String
+        var variant: String?
+    }
+
+    private weak var model: AppServices?
+
+    init(model: AppServices) { self.model = model }
+
+    static func snapshot(_ row: MacImage) throws -> WorkflowPhotoSnapshot {
+        let reference = PhotoReference(source: row.id.source, image: row.id.image, variant: row.id.variant)
+        let data = try JSONEncoder().encode(reference)
+        var metadata = ["fileName": row.fileName, "path": row.url.path]
+        if let captured = row.capturedLocal { metadata["capturedLocal"] = captured }
+        return WorkflowPhotoSnapshot(reference: data.base64EncodedString(),
+                                     sourceFingerprint: row.url.standardizedFileURL.path + "#" + (row.id.variant ?? "primary"),
+                                     capturedAt: row.captureDate, metadata: metadata)
+    }
+
+    func rows(photoReferences: [String]) throws -> [MacImage] {
+        guard let model else { throw Error.sourceChanged }
+        let available = Dictionary(model.macLibrary.images.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var rows: [MacImage] = []
+        var missing: [String] = []
+        for encoded in photoReferences {
+            guard let data = Data(base64Encoded: encoded),
+                  let reference = try? JSONDecoder().decode(PhotoReference.self, from: data) else {
+                throw Error.invalidReference
+            }
+            let id = MacImage.ID(source: reference.source, image: reference.image, variant: reference.variant)
+            if let row = available[id], !row.isOffline, !row.isRemoved, !row.isTrashed { rows.append(row) }
+            else { missing.append(reference.image) }
+        }
+        guard missing.isEmpty else { throw Error.unavailablePhotos(missing) }
+        guard rows.count == photoReferences.count else { throw Error.sourceChanged }
+        return rows
+    }
+
+    func applyCombination(photoReferences: [String], presetID: UUID) async throws {
+        guard let model else { throw Error.sourceChanged }
+        let rows = try rows(photoReferences: photoReferences)
+        guard let preset = model.presets.presets.first(where: { $0.id == presetID }) else { throw Error.presetMissing }
+        guard rows.count > 1 else { throw Error.batchReviewFailed("A batch requires at least two photographs") }
+        let selection = BatchEditSelection(rows: rows, revision: model.macLibrary.sourceRevision)
+        let batch = LibraryBatch(selection: selection,
+                                 operation: .combination(preset, preset.applicableClip.groups))
+        let plan = batch.review(model)
+        guard plan.ready else { throw Error.batchReviewFailed(plan.problem ?? "No photograph is eligible") }
+        try await batch.apply(plan, model: model)
+    }
+
+    func export(photoReferences: [String], recipeID: UUID, folder: URL) async throws -> WorkflowDeliveryResult {
+        guard let model else { throw Error.sourceChanged }
+        let rows = try rows(photoReferences: photoReferences)
+        guard let recipe = model.recipes.recipe(recipeID) else { throw Error.recipeMissing }
+        guard recipe.destination == .files else { throw Error.recipeNotFileDestination }
+        let frameMap = try await model.macLibrary.frames(forRows: rows)
+        let frames = rows.compactMap { frameMap[$0.id] }
+        let missing = rows.filter { frameMap[$0.id] == nil }.map(\.fileName)
+        guard missing.isEmpty, frames.count == rows.count else { throw Error.unavailablePhotos(missing) }
+
+        let run = MacExportRun.shared
+        guard !run.isRunning else { throw Error.exportRefused }
+        if run.isFinished { run.reset() }
+        guard run.start(frames, recipe: recipe, folder: folder, exporter: model.exporter,
+                        pictureIDs: Set(rows.map(\.id))) else { throw Error.exportRefused }
+        while run.isRunning {
+            try Task.checkCancellation()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let files = run.lines.compactMap { line -> String? in
+            if case .saved(let url) = line.state { return url.path }
+            return nil
+        }
+        let failures = run.lines.compactMap { line -> String? in
+            line.problem.map { "\(line.name): \($0)" } ?? (line.state == .stopped ? "\(line.name): stopped" : nil)
+        }
+        let snapshot = try JSONEncoder().encode(recipe)
+        return WorkflowDeliveryResult(outputSnapshot: snapshot, files: files, failures: failures)
+    }
+}

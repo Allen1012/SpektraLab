@@ -25,6 +25,10 @@ final class AppServices {
     let watermarkRecipes: WatermarkRecipeStore
     /// Persistent project, task and audit core for the intelligent photography workflow.
     let workflow: WorkflowService
+    /// The real Mac library/edit/export adapter for the minimal workflow vertical slice.
+    @ObservationIgnored private(set) lazy var workflowAdapter = MacWorkflowVerticalAdapter(model: self)
+    /// The approved minimal workflow sequence over the shared persistent core.
+    @ObservationIgnored private(set) lazy var workflowVertical = WorkflowVerticalService(workflow: workflow, adapter: workflowAdapter)
     /// The app's side of the engine: which one runs, and what a job hands it.
     let darkroom: EngineRouter
     let engine: any DevelopEngine
