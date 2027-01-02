@@ -126,6 +126,43 @@ struct WorkflowCullingSelfTest {
         }
 
         do {
+            let productPhotos = [
+                WorkflowPhotoSnapshot(reference: "P1-front", sourceFingerprint: "p1-front",
+                                      metadata: ["fileName": "P1_front.nef", "productCode": "P1", "rating": "5"]),
+                WorkflowPhotoSnapshot(reference: "P1-side", sourceFingerprint: "p1-side",
+                                      metadata: ["fileName": "P1_side.nef", "productCode": "P1", "highlightRisk": "true"]),
+                WorkflowPhotoSnapshot(reference: "P2-food", sourceFingerprint: "p2-food",
+                                      metadata: ["fileName": "P2_food.nef", "productCode": "P2",
+                                                 "foodColourRisk": "true", "foodTextureRisk": "true"])
+            ]
+            let product = WorkflowProject(title: "Food", kind: .product, productKind: .food,
+                                          sourceID: "catalog", photoSnapshot: productPhotos)
+            let productItems = productPhotos.map { WorkflowItem(projectID: product.id, photo: $0) }
+            let records = try WorkflowProductCullingRules.analyze(project: product, items: productItems)
+            let groups = Dictionary(grouping: records, by: \.groupKey)
+            check.expect(groups.count == 2 && groups.values.allSatisfy({ $0.contains { $0.suggestion == .keep } }),
+                         "product code creates two groups with a representative in each")
+            let highlight = records.first { $0.itemID == productItems[1].id }
+            check.expect(highlight?.suggestion == .suggestReject && highlight?.reasons.contains(.highlightRisk) == true,
+                         "product highlight risk is explainable")
+            let food = records.first { $0.itemID == productItems[2].id }
+            check.expect(food?.reasons.contains(.foodColourRisk) == true && food?.reasons.contains(.foodTextureRisk) == true,
+                         "food template adds independent colour and texture checks")
+            check.expect(records.allSatisfy { $0.ruleVersion == "product-v1-food" },
+                         "product subtype is frozen in the rule version")
+
+            let still = WorkflowProject(title: "Still", kind: .product, productKind: .creativeStillLife,
+                                        sourceID: "catalog", photoSnapshot: productPhotos)
+            let stillItems = productPhotos.map { WorkflowItem(projectID: still.id, photo: $0) }
+            let stillRecords = try WorkflowProductCullingRules.analyze(project: still, items: stillItems)
+            check.expect(stillRecords.allSatisfy { !$0.reasons.contains(.foodColourRisk) && !$0.reasons.contains(.foodTextureRisk) },
+                         "creative still-life template never applies food-only reasons")
+        } catch {
+            print("  FAILED: product culling rules threw \(error)")
+            check.failed += 1
+        }
+
+        do {
             let product = WorkflowProject(title: "Product", kind: .product, productKind: .standardProduct,
                                           sourceID: "catalog", photoSnapshot: [])
             _ = try WorkflowEventCullingRules.analyze(project: product, items: [])

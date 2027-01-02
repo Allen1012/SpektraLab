@@ -69,6 +69,7 @@ struct WorkflowVerticalSelfTest {
 
         var check = VerticalCheck()
         await checkHappyPath(root: root, check: &check)
+        await checkProductPath(root: root, check: &check)
         await checkRejectedScope(root: root, check: &check)
         await checkConfirmationAndFailureBoundaries(root: root, check: &check)
         await checkCancellationAndManifestOwnership(root: root, check: &check)
@@ -126,6 +127,35 @@ struct WorkflowVerticalSelfTest {
             check.expect(try await reopened.deliveries(projectID: project.id) == [manifest],
                          "delivery manifest survives service reopening")
         } catch { check.failure("minimal vertical happy path", error) }
+    }
+
+    @MainActor
+    private static func checkProductPath(root: URL, check: inout VerticalCheck) async {
+        let url = root.appendingPathComponent("product.sqlite")
+        do {
+            let workflow = WorkflowService(url: url)
+            let adapter = FakeVerticalAdapter()
+            let vertical = WorkflowVerticalService(workflow: workflow, adapter: adapter)
+            let photos = [
+                WorkflowPhotoSnapshot(reference: "dish-front", sourceFingerprint: "dish-front",
+                                      metadata: ["fileName": "DISH_front.nef", "productCode": "DISH"]),
+                WorkflowPhotoSnapshot(reference: "dish-side", sourceFingerprint: "dish-side",
+                                      metadata: ["fileName": "DISH_side.nef", "productCode": "DISH", "foodTextureRisk": "true"])
+            ]
+            var project = try await vertical.createProject(title: "Food", kind: .product, productKind: .food,
+                                                           sourceID: "catalog", photos: photos)
+            let records = try await workflow.analyzeCulling(projectID: project.id)
+            check.expect(records.allSatisfy { $0.ruleVersion == "product-v1-food" },
+                         "food project uses its isolated product rule version")
+            _ = try await workflow.acceptCullingSuggestions(projectID: project.id)
+            project = try await vertical.confirmSelection(projectID: project.id)
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
+            let manifest = try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root)
+            let delivered = try await workflow.project(project.id)
+            check.expect(project.stage == .exportReview && manifest.failures.isEmpty
+                         && delivered?.stage == .delivered,
+                         "food template reuses the approved edit and delivery vertical")
+        } catch { check.failure("product and food vertical path", error) }
     }
 
     @MainActor
