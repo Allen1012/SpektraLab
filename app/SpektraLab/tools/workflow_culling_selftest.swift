@@ -63,6 +63,33 @@ struct WorkflowCullingSelfTest {
             check.failed += 1
         }
         do {
+            let edgeItems = [
+                item("A0", seconds: 0, rating: 5, severe: true, camera: "A"),
+                item("A3", seconds: 3, rating: 0, camera: "A"),
+                item("A3001", seconds: 6.001, camera: "A"),
+                item("B3001", seconds: 6.001, camera: "B"),
+                item("U1", seconds: 10, unreadable: true, camera: ""),
+                item("U2", seconds: 11, unreadable: true, camera: "")
+            ]
+            let edge = try WorkflowEventCullingRules.analyze(project: project, items: edgeItems)
+            let groups = Dictionary(grouping: edge, by: \.groupKey)
+            check.expect(groups.count == 4, "exact gap groups together, larger gap and another camera split groups")
+            let firstGroup = groups.values.first { $0.contains { $0.itemID == edgeItems[0].id } } ?? []
+            check.expect(firstGroup.first { $0.itemID == edgeItems[1].id }?.suggestion == .keep,
+                         "readable normal frame wins over severe-exposure high rating")
+            let unreadable = groups.values.first { $0.contains { $0.itemID == edgeItems[4].id } } ?? []
+            check.expect(unreadable.contains { $0.suggestion == .review } && !unreadable.contains { $0.suggestion == .keep },
+                         "all-unreadable group forces explicit photographer review")
+            let sameTime = [item("same-b", seconds: 30), item("same-a", seconds: 30)]
+            let ordered = try WorkflowEventCullingRules.analyze(project: project, items: sameTime)
+            check.expect(ordered.map { $0.itemID } == sameTime.sorted { $0.photo.reference < $1.photo.reference }.map { $0.id },
+                         "same timestamp ordering is stable by photo reference")
+        } catch {
+            print("  FAILED: culling edge rules threw \(error)")
+            check.failed += 1
+        }
+
+        do {
             let root = FileManager.default.temporaryDirectory
                 .appendingPathComponent("workflow-culling-\(UUID().uuidString)", isDirectory: true)
             defer { try? FileManager.default.removeItem(at: root) }

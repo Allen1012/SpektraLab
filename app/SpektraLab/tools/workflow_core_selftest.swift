@@ -39,6 +39,7 @@ private struct V1Fixture {
 
         var check = WorkflowCheck()
         await checkMigration(root: root, check: &check)
+        await checkMigrationV2(root: root, check: &check)
         await checkMigrationRollback(root: root, check: &check)
         await checkUnknownEnums(root: root, check: &check)
         await checkCorruptionClassification(root: root, check: &check)
@@ -87,6 +88,47 @@ private struct V1Fixture {
                          && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
                          "second open keeps user_version 3 and does not duplicate columns")
         } catch { check.failure("schema v1 migration", error) }
+    }
+
+    @MainActor
+    private static func checkMigrationV2(root: URL, check: inout WorkflowCheck) async {
+        let url = root.appendingPathComponent("migration-v2.sqlite")
+        do {
+            let fixture = try createV2Fixture(at: url)
+            let store = WorkflowStore(url: url)
+            let migratedProject = try await store.project(fixture.project.id)
+            let migratedItems = try await store.items(projectID: fixture.project.id)
+            let migratedRun = try await store.run(id: fixture.run.id)
+            let migratedCheckpoint = try await store.latestCheckpoint(runID: fixture.run.id)
+            check.expect(migratedProject == fixture.project && migratedItems == [fixture.item]
+                         && migratedRun == fixture.run && migratedCheckpoint == fixture.checkpoint,
+                         "schema v2 records survive migration to v3")
+            check.expect(try databaseVersion(at: url) == 3
+                         && columnCount(at: url, table: "workflow_culling", column: "item_id") == 1,
+                         "schema v2 migrates to v3 and adds culling table")
+        } catch { check.failure("schema v2 migration", error) }
+
+        let rollbackURL = root.appendingPathComponent("migration-v2-rollback.sqlite")
+        do {
+            let fixture = try createV2Fixture(at: rollbackURL)
+            let failing = WorkflowStore(url: rollbackURL)
+            await failing.injectFailure(.migrationVersion)
+            do {
+                _ = try await failing.project(fixture.project.id)
+                check.expect(false, "schema v2 migration version fault is raised")
+            } catch WorkflowError.injectedFailure {
+                check.expect(true, "schema v2 migration version fault is raised")
+            } catch { check.failure("schema v2 migration fault", error) }
+            check.expect(try databaseVersion(at: rollbackURL) == 2
+                         && columnCount(at: rollbackURL, table: "workflow_culling", column: "item_id") == 0
+                         && legacyRowsReadable(at: rollbackURL, fixture: fixture),
+                         "schema v2 migration failure rolls back table, version and old data")
+            let retry = WorkflowStore(url: rollbackURL)
+            let retriedProject = try await retry.project(fixture.project.id)
+            let retriedVersion = try databaseVersion(at: rollbackURL)
+            check.expect(retriedProject == fixture.project && retriedVersion == 3,
+                         "schema v2 migration succeeds after rollback")
+        } catch { check.failure("schema v2 migration rollback", error) }
     }
 
     @MainActor

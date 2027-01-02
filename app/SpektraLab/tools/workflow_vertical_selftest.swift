@@ -69,6 +69,7 @@ struct WorkflowVerticalSelfTest {
 
         var check = VerticalCheck()
         await checkHappyPath(root: root, check: &check)
+        await checkRejectedScope(root: root, check: &check)
         await checkConfirmationAndFailureBoundaries(root: root, check: &check)
         await checkCancellationAndManifestOwnership(root: root, check: &check)
         print("workflow vertical checks: \(check.passed) passed, \(check.failed) failed")
@@ -125,6 +126,38 @@ struct WorkflowVerticalSelfTest {
             check.expect(try await reopened.deliveries(projectID: project.id) == [manifest],
                          "delivery manifest survives service reopening")
         } catch { check.failure("minimal vertical happy path", error) }
+    }
+
+    @MainActor
+    private static func checkRejectedScope(root: URL, check: inout VerticalCheck) async {
+        let url = root.appendingPathComponent("rejected-scope.sqlite")
+        do {
+            let workflow = WorkflowService(url: url)
+            let adapter = FakeVerticalAdapter()
+            let vertical = WorkflowVerticalService(workflow: workflow, adapter: adapter)
+            let time = Date(timeIntervalSince1970: 10)
+            let photos = [
+                WorkflowPhotoSnapshot(reference: "keep", sourceFingerprint: "sha-keep", capturedAt: time,
+                                      metadata: ["rating": "5", "cameraModel": "A"]),
+                WorkflowPhotoSnapshot(reference: "reject", sourceFingerprint: "sha-reject", capturedAt: time.addingTimeInterval(1),
+                                      metadata: ["rating": "0", "cameraModel": "A"])
+            ]
+            var project = try await vertical.createEventProject(title: "Rejected Scope", sourceID: "catalog", photos: photos)
+            let records = try await workflow.analyzeEventCulling(projectID: project.id)
+            for record in records {
+                let decision: WorkflowCullingDecision = record.suggestion == .keep ? .keep : .reject
+                _ = try await workflow.decideCulling(recordID: record.id, expectedVersion: record.version, decision: decision)
+            }
+            project = try await vertical.confirmSelection(projectID: project.id)
+            check.expect(project.confirmedPhotoReferences == ["keep"], "selection confirmation freezes only kept photographs")
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
+            check.expect(adapter.appliedReferences == ["keep"], "rejected photograph is excluded from combination application")
+            _ = try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root)
+            check.expect(adapter.exportedReferences == ["keep"], "rejected photograph is excluded from export")
+            let items = try await workflow.items(projectID: project.id)
+            let rejectedItem = items.first { $0.photo.reference == "reject" }
+            check.expect(rejectedItem?.state == .pending, "rejected photograph remains untouched in workflow storage")
+        } catch { check.failure("rejected photograph scope", error) }
     }
 
     @MainActor
