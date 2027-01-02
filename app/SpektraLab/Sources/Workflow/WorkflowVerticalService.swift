@@ -72,11 +72,17 @@ final class WorkflowVerticalService {
         self.adapter = adapter
     }
 
-    func createEventProject(title: String, sourceID: String,
-                            photos: [WorkflowPhotoSnapshot]) async throws -> WorkflowProject {
+    func createProject(title: String, kind: WorkflowProjectKind, productKind: WorkflowProductKind? = nil,
+                       sourceID: String, photos: [WorkflowPhotoSnapshot]) async throws -> WorkflowProject {
         guard !photos.isEmpty else { throw WorkflowVerticalError.emptyProject }
         guard photos.count >= 2 else { throw WorkflowVerticalError.insufficientPhotos(minimum: 2) }
-        return try await workflow.createProject(title: title, kind: .event, sourceID: sourceID, photos: photos)
+        return try await workflow.createProject(title: title, kind: kind, productKind: productKind,
+                                                sourceID: sourceID, photos: photos)
+    }
+
+    func createEventProject(title: String, sourceID: String,
+                            photos: [WorkflowPhotoSnapshot]) async throws -> WorkflowProject {
+        try await createProject(title: title, kind: .event, sourceID: sourceID, photos: photos)
     }
 
     func photos(projectID: UUID) async throws -> [WorkflowPhotoSnapshot] {
@@ -87,7 +93,6 @@ final class WorkflowVerticalService {
     /// The user confirms that the frozen project photo scope is the selection for this minimal batch.
     func confirmSelection(projectID: UUID) async throws -> WorkflowProject {
         let project = try await requiredProject(projectID, expected: .created)
-        guard project.kind == .event else { throw WorkflowVerticalError.wrongProjectKind }
         let records = try await workflow.cullingRecords(projectID: project.id)
         let groups = Dictionary(grouping: records, by: \.groupKey)
         let keptItemIDs = Set(records.compactMap { $0.decision == .keep ? $0.itemID : nil })

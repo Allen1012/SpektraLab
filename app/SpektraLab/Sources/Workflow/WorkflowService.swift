@@ -171,6 +171,20 @@ final class WorkflowService {
         return try await store.manifests(projectID: projectID)
     }
 
+    func analyzeCulling(projectID: UUID) async throws -> [WorkflowCullingRecord] {
+        try await ensureRecovered()
+        guard let project = try await store.project(projectID) else { throw WorkflowError.notFound(projectID.uuidString) }
+        let items = try await store.items(projectID: projectID)
+        let records: [WorkflowCullingRecord]
+        switch project.kind {
+        case .event:
+            records = try WorkflowEventCullingRules.analyze(project: project, items: items)
+        case .product:
+            records = try WorkflowProductCullingRules.analyze(project: project, items: items)
+        }
+        return try await store.replaceCulling(projectID: projectID, records: records)
+    }
+
     func analyzeEventCulling(projectID: UUID,
                              policy: WorkflowEventCullingPolicy = .init()) async throws -> [WorkflowCullingRecord] {
         try await ensureRecovered()

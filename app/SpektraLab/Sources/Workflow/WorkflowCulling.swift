@@ -20,6 +20,13 @@ enum WorkflowCullingReason: String, WorkflowPersistedStringEnum, CaseIterable, S
     case unreadableSource
     case duplicateSequence
     case missingCaptureTime
+    case productRepresentative
+    case missingProductCode
+    case colourConsistencyRisk
+    case highlightRisk
+    case backgroundRisk
+    case foodColourRisk
+    case foodTextureRisk
 }
 
 struct WorkflowCullingRecord: Codable, Equatable, Sendable, Identifiable {
@@ -162,7 +169,93 @@ enum WorkflowEventCullingRules {
         var value: UInt64 = 0xcbf29ce484222325
         for byte in Data((photo.sourceFingerprint + "|" + photo.reference).utf8) {
             value = (value ^ UInt64(byte)) &* 0x100000001b3
+
         }
         return String(value, radix: 16)
+    }
+}
+struct WorkflowProductCullingPolicy: Codable, Equatable, Sendable {
+    var version = "product-v1"
+    var highRating = 3
+}
+
+enum WorkflowProductCullingRules {
+    static func analyze(project: WorkflowProject, items: [WorkflowItem],
+                        policy: WorkflowProductCullingPolicy = .init()) throws -> [WorkflowCullingRecord] {
+        guard project.kind == .product, let subtype = project.productKind else { throw WorkflowCullingError.wrongProjectKind }
+        let ordered = items.sorted { lhs, rhs in
+            let a = productKey(lhs.photo), b = productKey(rhs.photo)
+            if a != b { return a < b }
+            if lhs.photo.reference != rhs.photo.reference { return lhs.photo.reference < rhs.photo.reference }
+            return lhs.id.uuidString < rhs.id.uuidString
+        }
+        let groups = Dictionary(grouping: ordered, by: { productKey($0.photo) })
+        var output: [WorkflowCullingRecord] = []
+        for (groupIndex, key) in groups.keys.sorted().enumerated() {
+            guard let group = groups[key], !group.isEmpty else { continue }
+            let representative = group.indices.max { score(group[$0], highRating: policy.highRating)
+                                                     < score(group[$1], highRating: policy.highRating) } ?? 0
+            let groupKey = String(format: "%06d-%@", groupIndex, stableKey(key))
+            for (position, item) in group.enumerated() {
+                let metadata = item.photo.metadata
+                let unreadable = metadata["unreadable"] == "true"
+                let severe = metadata["severeExposure"] == "true"
+                var reasons: [WorkflowCullingReason] = []
+                let suggestion: WorkflowCullingSuggestion
+                if position == representative {
+                    suggestion = unreadable ? .review : .keep
+                    reasons.append(.productRepresentative)
+                } else if unreadable {
+                    suggestion = .suggestReject
+                    reasons.append(.unreadableSource)
+                } else if severe || metadata["highlightRisk"] == "true" {
+                    suggestion = .suggestReject
+                    reasons.append(.highlightRisk)
+                } else {
+                    suggestion = .review
+                    reasons.append(.duplicateSequence)
+                }
+                if metadata["productCode"] == nil { reasons.append(.missingProductCode) }
+                if metadata["colourRisk"] == "true" { reasons.append(.colourConsistencyRisk) }
+                if metadata["backgroundRisk"] == "true" { reasons.append(.backgroundRisk) }
+                if subtype == .food {
+                    if metadata["foodColourRisk"] == "true" { reasons.append(.foodColourRisk) }
+                    if metadata["foodTextureRisk"] == "true" { reasons.append(.foodTextureRisk) }
+                }
+                output.append(WorkflowCullingRecord(projectID: project.id, itemID: item.id,
+                                                    groupKey: groupKey, position: position,
+                                                    suggestion: suggestion, reasons: reasons,
+                                                    ruleVersion: "\(policy.version)-\(subtype.rawValue)"))
+            }
+        }
+        return output.sorted { ($0.groupKey, $0.position) < ($1.groupKey, $1.position) }
+    }
+
+    private static func productKey(_ photo: WorkflowPhotoSnapshot) -> String {
+        if let code = photo.metadata["productCode"]?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+            return "code:\(code.lowercased())"
+        }
+        if let folder = photo.metadata["parentFolder"]?.trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty {
+            return "folder:\(folder.lowercased())"
+        }
+        let name = photo.metadata["fileName"] ?? photo.reference
+        let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
+        let prefix = stem.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == " " }).first.map(String.init) ?? stem
+        return "prefix:\(prefix.lowercased())"
+    }
+
+    private static func score(_ item: WorkflowItem, highRating: Int) -> Int {
+        let metadata = item.photo.metadata
+        let unreadable = metadata["unreadable"] == "true"
+        let severe = metadata["severeExposure"] == "true" || metadata["highlightRisk"] == "true"
+        let rating = Int(metadata["rating"] ?? "") ?? 0
+        return (unreadable ? 0 : 1_000) + (severe ? 0 : 100)
+            + (rating >= highRating ? rating + 10 : rating)
+    }
+
+    private static func stableKey(_ value: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in Data(value.utf8) { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return String(hash, radix: 16)
     }
 }
