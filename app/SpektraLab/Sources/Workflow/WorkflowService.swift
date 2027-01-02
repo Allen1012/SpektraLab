@@ -77,6 +77,16 @@ final class WorkflowService {
                                           to: stage, actor: actor, reason: reason)
     }
 
+    func advance(projectID: UUID, expectedVersion: Int, steps: [WorkflowStageAdvance]) async throws -> WorkflowProject {
+        try await ensureRecovered()
+        return try await store.advance(projectID: projectID, expectedVersion: expectedVersion, steps: steps)
+    }
+
+    func latestRun(projectID: UUID, operation: String) async throws -> WorkflowRun? {
+        try await ensureRecovered()
+        return try await store.latestRun(projectID: projectID, operation: operation)
+    }
+
     func startTestRun(projectID: UUID, operation: String, input: Data,
                       idempotencyKey: String) async throws -> WorkflowRun {
         try await ensureRecovered()

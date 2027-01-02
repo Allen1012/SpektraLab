@@ -329,6 +329,35 @@ actor WorkflowStore {
         }
     }
 
+    /// Advances every internal stage of one user action atomically; no intermediate stage is externally visible.
+    func advance(projectID: UUID, expectedVersion: Int, steps: [WorkflowStageAdvance], runID: UUID? = nil) throws -> WorkflowProject {
+        guard !steps.isEmpty else { throw WorkflowError.corruptDatabase("workflow stage advance is empty") }
+        return try transaction { db in
+            guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.projectRow($0) }) else {
+                throw WorkflowError.notFound(projectID.uuidString)
+            }
+            guard project.version == expectedVersion else {
+                throw WorkflowError.versionConflict(expected: expectedVersion, actual: project.version)
+            }
+            var audits: [(WorkflowStage, WorkflowStageAdvance)] = []
+            for step in steps {
+                try WorkflowStateMachine.permits(project.stage, step.stage, actor: step.actor)
+                audits.append((project.stage, step))
+                project.stage = step.stage
+                project.version += 1
+            }
+            project.updatedAt = Date()
+            try fault(.state)
+            try run(db, "UPDATE workflow_project SET stage=?,version=?,payload=? WHERE id=?",
+                    [project.stage.rawValue, project.version, try Self.data(project), project.id.uuidString])
+            for (old, step) in audits {
+                try audit(db, projectID: project.id, runID: runID, old: old, new: step.stage,
+                          reason: step.reason, actor: step.actor)
+            }
+            return project
+        }
+    }
+
     func createRun(projectID: UUID, operation: String, inputSnapshot: Data, idempotencyKey: String) throws -> WorkflowRun {
         try transaction { db in
             if let existing = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE project_id=? AND idempotency_key=?", [projectID.uuidString, idempotencyKey], { try Self.runRow($0) }) {
@@ -348,6 +377,22 @@ actor WorkflowStore {
     }
 
     func run(id: UUID) throws -> WorkflowRun? { try one(try database(), "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [id.uuidString]) { try Self.runRow($0) } }
+    func latestRun(projectID: UUID, operation: String) throws -> WorkflowRun? {
+        let db = try database()
+        var stmt: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE project_id=? ORDER BY rowid DESC", -1, &stmt, nil)
+        guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, projectID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            let value = try Self.runRow(stmt)
+            if value.operation == operation { return value }
+            step = sqlite3_step(stmt)
+        }
+        guard step == SQLITE_DONE else { throw Self.sqliteError(db, code: step) }
+        return nil
+    }
     func latestCheckpoint(runID: UUID) throws -> WorkflowCheckpoint? {
         try one(try database(), "SELECT id,run_id,sequence,payload FROM workflow_checkpoint WHERE run_id=? ORDER BY sequence DESC LIMIT 1", [runID.uuidString]) {
             try Self.checkpointRow($0)

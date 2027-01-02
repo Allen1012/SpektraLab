@@ -207,6 +207,12 @@ struct DeliveryManifest: Codable, Equatable, Sendable, Identifiable {
     var createdAt: Date
 }
 
+struct WorkflowStageAdvance: Sendable, Equatable {
+    var stage: WorkflowStage
+    var actor: WorkflowActorKind
+    var reason: String
+}
+
 enum WorkflowStateMachine {
     static func permits(_ from: WorkflowStage, _ to: WorkflowStage, actor: WorkflowActorKind) throws {
         let allowed: [WorkflowStage: Set<WorkflowStage>] = [

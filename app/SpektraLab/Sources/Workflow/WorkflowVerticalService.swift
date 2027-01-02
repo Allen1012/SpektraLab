@@ -76,21 +76,19 @@ final class WorkflowVerticalService {
 
     /// The user confirms that the frozen project photo scope is the selection for this minimal batch.
     func confirmSelection(projectID: UUID) async throws -> WorkflowProject {
-        var project = try await requiredProject(projectID, expected: .created)
+        let project = try await requiredProject(projectID, expected: .created)
         guard project.kind == .event else { throw WorkflowVerticalError.wrongProjectKind }
-        project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                to: .imported, actor: .system, reason: L(shown: "project photos linked"))
-        project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                to: .cullingReady, actor: .system, reason: L(shown: "manual selection ready"))
-        project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                to: .cullingReview, actor: .system, reason: L(shown: "manual selection reviewed"))
-        return try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                             to: .selectionConfirmed, actor: .user, reason: L(shown: "photographer confirmed selection"))
+        return try await workflow.advance(projectID: project.id, expectedVersion: project.version, steps: [
+            .init(stage: .imported, actor: .system, reason: L(shown: "project photos linked")),
+            .init(stage: .cullingReady, actor: .system, reason: L(shown: "manual selection ready")),
+            .init(stage: .cullingReview, actor: .system, reason: L(shown: "manual selection reviewed")),
+            .init(stage: .selectionConfirmed, actor: .user, reason: L(shown: "photographer confirmed selection"))
+        ])
     }
 
     /// The photographer approves one existing combination, then the adapter applies its immutable snapshot.
     /// A failed attempt remains in batchProcessing and the same entry retries its failed run.
-    func approveAndApplyCombination(projectID: UUID, presetID: UUID) async throws -> WorkflowProject {
+    func approveAndApplyCombination(projectID: UUID, presetID: UUID?) async throws -> WorkflowProject {
         guard let adapter else { throw WorkflowError.notFound("workflow vertical adapter") }
         guard var project = try await workflow.project(projectID) else {
             throw WorkflowError.notFound(projectID.uuidString)
@@ -99,16 +97,29 @@ final class WorkflowVerticalService {
             throw WorkflowVerticalError.wrongStage(expected: .selectionConfirmed, actual: project.stage)
         }
         let references = project.photoSnapshot.map(\.reference)
-        let settingsSnapshot = try adapter.combinationSnapshot(presetID: presetID)
-        let input = try JSONEncoder().encode(WorkflowVerticalCommandSnapshot(photoReferences: references,
+        let settingsSnapshot: Data
+        let input: Data
+        if project.stage == .batchProcessing {
+            guard let prior = try await workflow.latestRun(projectID: project.id, operation: "apply-combination"),
+                  [.failed, .cancelled, .interrupted].contains(prior.status) else {
+                throw WorkflowError.projectBusy(project.id)
+            }
+            let approved = try JSONDecoder().decode(WorkflowVerticalCommandSnapshot.self, from: prior.inputSnapshot)
+            guard approved.photoReferences == references else {
+                throw WorkflowError.corruptDatabase("approved combination scope disagrees with the project")
+            }
+            settingsSnapshot = approved.settingsSnapshot
+            input = prior.inputSnapshot
+        } else {
+            guard let presetID else { throw WorkflowError.notFound("approved edit combination") }
+            settingsSnapshot = try adapter.combinationSnapshot(presetID: presetID)
+            input = try JSONEncoder().encode(WorkflowVerticalCommandSnapshot(photoReferences: references,
                                                                               settingsSnapshot: settingsSnapshot))
-        if project.stage == .selectionConfirmed {
-            project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                    to: .styleReview, actor: .system, reason: L(shown: "combination selected"))
-            project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                    to: .batchReady, actor: .user, reason: L(shown: "photographer approved combination"))
-            project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
-                                                    to: .batchProcessing, actor: .system, reason: L(shown: "batch edit started"))
+            project = try await workflow.advance(projectID: project.id, expectedVersion: project.version, steps: [
+                .init(stage: .styleReview, actor: .system, reason: L(shown: "combination selected")),
+                .init(stage: .batchReady, actor: .user, reason: L(shown: "photographer approved combination")),
+                .init(stage: .batchProcessing, actor: .system, reason: L(shown: "batch edit started"))
+            ])
         }
 
         let run = try await workflow.startTestRun(projectID: project.id, operation: "apply-combination",

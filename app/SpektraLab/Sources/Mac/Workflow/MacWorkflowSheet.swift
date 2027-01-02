@@ -99,15 +99,20 @@ struct MacWorkflowSheet: View {
             Button(L(shown: "Confirm Selection")) { perform(confirmSelection) }
                 .buttonStyle(.borderedProminent).disabled(busy)
         case .selectionConfirmed, .batchProcessing:
-            Picker(L("Edit Combinations"), selection: $presetID) {
-                Text(L(shown: "Choose a combination")).tag(UUID?.none)
-                ForEach(model.presets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
+            if value.stage == .selectionConfirmed {
+                Picker(L("Edit Combinations"), selection: $presetID) {
+                    Text(L(shown: "Choose a combination")).tag(UUID?.none)
+                    ForEach(model.presets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
+                }
+            } else {
+                Text(L(shown: "Retry uses the combination snapshot approved for the failed run."))
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Button(value.stage == .batchProcessing ? L(shown: "Retry Combination") : L(shown: "Apply Combination")) {
                 perform(.atomicEdit, applyCombination)
             }
             .buttonStyle(.borderedProminent)
-            .disabled(busy || presetID == nil)
+            .disabled(busy || (value.stage == .selectionConfirmed && presetID == nil))
         case .exportReview, .exporting:
             Picker(L(shown: "Export Recipe"), selection: $recipeID) {
                 Text(L(shown: "Choose an export recipe")).tag(UUID?.none)
@@ -213,7 +218,7 @@ struct MacWorkflowSheet: View {
 
     @MainActor
     private func applyCombination() async throws {
-        guard let id = project?.id, let presetID else { return }
+        guard let id = project?.id else { return }
         project = try await vertical.approveAndApplyCombination(projectID: id, presetID: presetID)
     }
 
