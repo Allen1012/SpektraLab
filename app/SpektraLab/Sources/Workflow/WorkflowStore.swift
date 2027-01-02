@@ -173,35 +173,65 @@ actor WorkflowStore {
         sqlite3_column_text(stmt, column).map { String(cString: $0) }
     }
 
-    private static func projectRow(_ stmt: OpaquePointer, stageColumn: Int32 = 0, payloadColumn: Int32 = 1) throws -> WorkflowProject {
-        guard let stage = try persistedEnum(WorkflowStage.self, rawValue: text(stmt, stageColumn)) else {
-            throw WorkflowError.corruptDatabase("workflow_project stage is null")
-        }
-        let value = try decode(WorkflowProject.self, blob(stmt, payloadColumn))
-        guard value.stage == stage else {
-            throw WorkflowError.corruptDatabase("workflow_project stage disagrees with payload")
+    private static func requiredUUID(_ stmt: OpaquePointer, _ column: Int32, table: String, field: String) throws -> UUID {
+        guard let raw = text(stmt, column), let value = UUID(uuidString: raw) else {
+            throw WorkflowError.corruptDatabase("\(table) \(field) is invalid")
         }
         return value
     }
 
-    private static func itemRow(_ stmt: OpaquePointer, stateColumn: Int32 = 0, payloadColumn: Int32 = 1) throws -> WorkflowItem {
-        guard let state = try persistedEnum(WorkflowItemState.self, rawValue: text(stmt, stateColumn)) else {
-            throw WorkflowError.corruptDatabase("workflow_item state is null")
+    private static func projectRow(_ stmt: OpaquePointer) throws -> WorkflowProject {
+        let id = try requiredUUID(stmt, 0, table: "workflow_project", field: "id")
+        guard let title = text(stmt, 1),
+              let stage = try persistedEnum(WorkflowStage.self, rawValue: text(stmt, 2)) else {
+            throw WorkflowError.corruptDatabase("workflow_project required scalar is null")
         }
-        let value = try decode(WorkflowItem.self, blob(stmt, payloadColumn))
-        guard value.state == state else {
-            throw WorkflowError.corruptDatabase("workflow_item state disagrees with payload")
+        let version = Int(sqlite3_column_int64(stmt, 3))
+        let value = try decode(WorkflowProject.self, blob(stmt, 4))
+        guard value.id == id, value.title == title, value.stage == stage, value.version == version else {
+            throw WorkflowError.corruptDatabase("workflow_project scalar columns disagree with payload")
         }
         return value
     }
 
-    private static func runRow(_ stmt: OpaquePointer, statusColumn: Int32 = 0, payloadColumn: Int32 = 1) throws -> WorkflowRun {
-        guard let status = try persistedEnum(WorkflowRunStatus.self, rawValue: text(stmt, statusColumn)) else {
-            throw WorkflowError.corruptDatabase("workflow_run status is null")
+    private static func itemRow(_ stmt: OpaquePointer) throws -> WorkflowItem {
+        let id = try requiredUUID(stmt, 0, table: "workflow_item", field: "id")
+        let projectID = try requiredUUID(stmt, 1, table: "workflow_item", field: "project_id")
+        guard let photoReference = text(stmt, 2),
+              let state = try persistedEnum(WorkflowItemState.self, rawValue: text(stmt, 3)) else {
+            throw WorkflowError.corruptDatabase("workflow_item required scalar is null")
         }
-        let value = try decode(WorkflowRun.self, blob(stmt, payloadColumn))
-        guard value.status == status else {
-            throw WorkflowError.corruptDatabase("workflow_run status disagrees with payload")
+        let version = Int(sqlite3_column_int64(stmt, 4))
+        let value = try decode(WorkflowItem.self, blob(stmt, 5))
+        guard value.id == id, value.projectID == projectID, value.photo.reference == photoReference,
+              value.state == state, value.version == version else {
+            throw WorkflowError.corruptDatabase("workflow_item scalar columns disagree with payload")
+        }
+        return value
+    }
+
+    private static func runRow(_ stmt: OpaquePointer) throws -> WorkflowRun {
+        let id = try requiredUUID(stmt, 0, table: "workflow_run", field: "id")
+        let projectID = try requiredUUID(stmt, 1, table: "workflow_run", field: "project_id")
+        guard let status = try persistedEnum(WorkflowRunStatus.self, rawValue: text(stmt, 2)),
+              let idempotencyKey = text(stmt, 3) else {
+            throw WorkflowError.corruptDatabase("workflow_run required scalar is null")
+        }
+        let value = try decode(WorkflowRun.self, blob(stmt, 4))
+        guard value.id == id, value.projectID == projectID, value.status == status,
+              value.idempotencyKey == idempotencyKey else {
+            throw WorkflowError.corruptDatabase("workflow_run scalar columns disagree with payload")
+        }
+        return value
+    }
+
+    private static func checkpointRow(_ stmt: OpaquePointer) throws -> WorkflowCheckpoint {
+        let id = try requiredUUID(stmt, 0, table: "workflow_checkpoint", field: "id")
+        let runID = try requiredUUID(stmt, 1, table: "workflow_checkpoint", field: "run_id")
+        let sequence = Int(sqlite3_column_int64(stmt, 2))
+        let value = try decode(WorkflowCheckpoint.self, blob(stmt, 3))
+        guard value.id == id, value.runID == runID, value.sequence == sequence else {
+            throw WorkflowError.corruptDatabase("workflow_checkpoint scalar columns disagree with payload")
         }
         return value
     }
@@ -237,13 +267,13 @@ actor WorkflowStore {
     }
 
     func project(_ id: UUID) throws -> WorkflowProject? {
-        try one(try database(), "SELECT stage,payload FROM workflow_project WHERE id=?", [id.uuidString]) {
+        try one(try database(), "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [id.uuidString]) {
             try Self.projectRow($0)
         }
     }
     func projects() throws -> [WorkflowProject] {
         let db = try database(); var output: [WorkflowProject] = []; var stmt: OpaquePointer?
-        let prepared = sqlite3_prepare_v2(db, "SELECT stage,payload FROM workflow_project ORDER BY rowid", -1, &stmt, nil)
+        let prepared = sqlite3_prepare_v2(db, "SELECT id,title,stage,version,payload FROM workflow_project ORDER BY rowid", -1, &stmt, nil)
         guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
         defer { sqlite3_finalize(stmt) }
         var step = sqlite3_step(stmt)
@@ -256,7 +286,7 @@ actor WorkflowStore {
     }
     func items(projectID: UUID) throws -> [WorkflowItem] {
         let db = try database(); var output: [WorkflowItem] = []; var stmt: OpaquePointer?
-        let prepared = sqlite3_prepare_v2(db, "SELECT state,payload FROM workflow_item WHERE project_id=? ORDER BY rowid", -1, &stmt, nil)
+        let prepared = sqlite3_prepare_v2(db, "SELECT id,project_id,photo_reference,state,version,payload FROM workflow_item WHERE project_id=? ORDER BY rowid", -1, &stmt, nil)
         guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_text(stmt, 1, projectID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
@@ -272,7 +302,7 @@ actor WorkflowStore {
 
     func transition(projectID: UUID, expectedVersion: Int, to next: WorkflowStage, actor: WorkflowActorKind, reason: String, runID: UUID? = nil) throws -> WorkflowProject {
         try transaction { db in
-            guard var project = try one(db, "SELECT stage,payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.projectRow($0) }) else { throw WorkflowError.notFound(projectID.uuidString) }
+            guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [projectID.uuidString], { try Self.projectRow($0) }) else { throw WorkflowError.notFound(projectID.uuidString) }
             guard project.version == expectedVersion else { throw WorkflowError.versionConflict(expected: expectedVersion, actual: project.version) }
             try WorkflowStateMachine.permits(project.stage, next, actor: actor)
             let old = project.stage; project.stage = next; project.version += 1; project.updatedAt = Date()
@@ -284,7 +314,7 @@ actor WorkflowStore {
 
     func createRun(projectID: UUID, operation: String, inputSnapshot: Data, idempotencyKey: String) throws -> WorkflowRun {
         try transaction { db in
-            if let existing = try one(db, "SELECT status,payload FROM workflow_run WHERE project_id=? AND idempotency_key=?", [projectID.uuidString, idempotencyKey], { try Self.runRow($0) }) {
+            if let existing = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE project_id=? AND idempotency_key=?", [projectID.uuidString, idempotencyKey], { try Self.runRow($0) }) {
                 guard existing.operation == operation, existing.inputSnapshot == inputSnapshot else {
                     throw WorkflowError.idempotencyConflict(idempotencyKey)
                 }
@@ -300,8 +330,12 @@ actor WorkflowStore {
         }
     }
 
-    func run(id: UUID) throws -> WorkflowRun? { try one(try database(), "SELECT status,payload FROM workflow_run WHERE id=?", [id.uuidString]) { try Self.runRow($0) } }
-    func latestCheckpoint(runID: UUID) throws -> WorkflowCheckpoint? { try one(try database(), "SELECT payload FROM workflow_checkpoint WHERE run_id=? ORDER BY sequence DESC LIMIT 1", [runID.uuidString]) { try Self.decode(WorkflowCheckpoint.self, Self.blob($0, 0)) } }
+    func run(id: UUID) throws -> WorkflowRun? { try one(try database(), "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [id.uuidString]) { try Self.runRow($0) } }
+    func latestCheckpoint(runID: UUID) throws -> WorkflowCheckpoint? {
+        try one(try database(), "SELECT id,run_id,sequence,payload FROM workflow_checkpoint WHERE run_id=? ORDER BY sequence DESC LIMIT 1", [runID.uuidString]) {
+            try Self.checkpointRow($0)
+        }
+    }
 
     /// Validates that a run still owns its project snapshot before mutating shared project items.
     private func validatedItemsForExclusiveMutation(_ db: OpaquePointer, runValue: WorkflowRun) throws -> [WorkflowItem] {
@@ -319,7 +353,7 @@ actor WorkflowStore {
 
     func setRun(_ id: UUID, to next: WorkflowRunStatus, failure: WorkflowFailureKind? = nil, retry: Bool = false, reason: String) throws -> WorkflowRun {
         try transaction { db in
-            guard var value = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [id.uuidString], { try Self.runRow($0) }) else { throw WorkflowError.notFound(id.uuidString) }
+            guard var value = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [id.uuidString], { try Self.runRow($0) }) else { throw WorkflowError.notFound(id.uuidString) }
             if next == .running {
                 _ = try validatedItemsForExclusiveMutation(db, runValue: value)
             }
@@ -351,7 +385,7 @@ actor WorkflowStore {
             if try one(db, "SELECT id FROM workflow_run WHERE project_id=? AND status='running' LIMIT 1", [item.projectID.uuidString], { Self.text($0, 0) }) != nil {
                 throw WorkflowError.projectBusy(item.projectID)
             }
-            guard var current = try one(db, "SELECT state,payload FROM workflow_item WHERE id=?", [item.id.uuidString], { try Self.itemRow($0) }) else {
+            guard var current = try one(db, "SELECT id,project_id,photo_reference,state,version,payload FROM workflow_item WHERE id=?", [item.id.uuidString], { try Self.itemRow($0) }) else {
                 throw WorkflowError.notFound(item.id.uuidString)
             }
             guard current.projectID == item.projectID else { throw WorkflowError.notFound(item.id.uuidString) }
@@ -371,8 +405,8 @@ actor WorkflowStore {
 
     func completeItem(runID: UUID, itemID: UUID, expectedVersion: Int, reason: String) throws -> WorkflowItem {
         try transaction { db in
-            guard var runValue = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }), runValue.status == .running else { throw WorkflowError.invalidRunTransition(from: (try run(id: runID))?.status ?? .notStarted, to: .completed) }
-            guard var item = try one(db, "SELECT state,payload FROM workflow_item WHERE id=?", [itemID.uuidString], { try Self.itemRow($0) }), item.projectID == runValue.projectID else { throw WorkflowError.notFound(itemID.uuidString) }
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }), runValue.status == .running else { throw WorkflowError.invalidRunTransition(from: (try run(id: runID))?.status ?? .notStarted, to: .completed) }
+            guard var item = try one(db, "SELECT id,project_id,photo_reference,state,version,payload FROM workflow_item WHERE id=?", [itemID.uuidString], { try Self.itemRow($0) }), item.projectID == runValue.projectID else { throw WorkflowError.notFound(itemID.uuidString) }
             guard item.version == expectedVersion, runValue.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: runValue.itemVersions[itemID] ?? -1, actual: item.version) }
             item.state = .completed; item.failure = nil; item.version += 1; item.updatedAt = Date()
             try fault(.state); try run(db, "UPDATE workflow_item SET state=?,version=?,payload=? WHERE id=?", [item.state.rawValue, item.version, try Self.data(item), item.id.uuidString])
@@ -386,7 +420,7 @@ actor WorkflowStore {
     /// Completes a running workflow only after every item in its frozen scope is complete and version-aligned.
     func completeRun(runID: UUID, reason: String) throws -> WorkflowRun {
         try transaction { db in
-            guard var runValue = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else {
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else {
                 throw WorkflowError.notFound(runID.uuidString)
             }
             guard runValue.status == .running else {
@@ -414,8 +448,8 @@ actor WorkflowStore {
 
     func failItemAndRun(runID: UUID, itemID: UUID, expectedVersion: Int, kind: WorkflowFailureKind, reason: String) throws {
         try transaction { db in
-            guard var runValue = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }), runValue.status == .running else { throw WorkflowError.notFound(runID.uuidString) }
-            guard var item = try one(db, "SELECT state,payload FROM workflow_item WHERE id=?", [itemID.uuidString], { try Self.itemRow($0) }), item.projectID == runValue.projectID else { throw WorkflowError.notFound(itemID.uuidString) }
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }), runValue.status == .running else { throw WorkflowError.notFound(runID.uuidString) }
+            guard var item = try one(db, "SELECT id,project_id,photo_reference,state,version,payload FROM workflow_item WHERE id=?", [itemID.uuidString], { try Self.itemRow($0) }), item.projectID == runValue.projectID else { throw WorkflowError.notFound(itemID.uuidString) }
             guard item.version == expectedVersion, runValue.itemVersions[itemID] == expectedVersion else { throw WorkflowError.versionConflict(expected: runValue.itemVersions[itemID] ?? -1, actual: item.version) }
             item.state = .failed; item.failure = kind; item.retryCount += 1; item.version += 1; item.updatedAt = Date()
             try fault(.state); try run(db, "UPDATE workflow_item SET state=?,version=?,payload=? WHERE id=?", [item.state.rawValue, item.version, try Self.data(item), item.id.uuidString])
@@ -427,7 +461,7 @@ actor WorkflowStore {
 
     func saveCheckpointAndPause(runID: UUID, payload: Data) throws {
         try transaction { db in
-            guard var runValue = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }), runValue.status == .running else { throw WorkflowError.checkpointConflict }
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }), runValue.status == .running else { throw WorkflowError.checkpointConflict }
             let current = try items(projectID: runValue.projectID); let completed = Set(current.filter { $0.state == .completed }.map(\.id))
             let prior = try one(db, "SELECT MAX(sequence) FROM workflow_checkpoint WHERE run_id=?", [runID.uuidString], { Int(sqlite3_column_int64($0, 0)) }) ?? 0
             let checkpoint = WorkflowCheckpoint(runID: runID, sequence: prior + 1, completedItemIDs: completed, payload: payload)
@@ -441,7 +475,7 @@ actor WorkflowStore {
     /// Cancelling preserves completed and failed items; pending/running items become cancelled in the same transaction.
     func cancelRunAndItems(runID: UUID, reason: String) throws {
         try transaction { db in
-            guard var runValue = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else { throw WorkflowError.notFound(runID.uuidString) }
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else { throw WorkflowError.notFound(runID.uuidString) }
             let itemsNow = try validatedItemsForExclusiveMutation(db, runValue: runValue)
             for var item in itemsNow where item.state == .pending || item.state == .running {
                 item.state = .cancelled; item.version += 1; item.updatedAt = Date(); runValue.itemVersions[item.id] = item.version
@@ -456,7 +490,7 @@ actor WorkflowStore {
     /// retryAll resets every non-completed item; completed items are deliberately never re-run by default.
     func retryRun(runID: UUID, failedOnly: Bool, reason: String) throws -> WorkflowRun {
         try transaction { db in
-            guard var runValue = try one(db, "SELECT status,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else { throw WorkflowError.notFound(runID.uuidString) }
+            guard var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }) else { throw WorkflowError.notFound(runID.uuidString) }
             guard runValue.status == .failed || runValue.status == .cancelled || runValue.status == .interrupted else { throw WorkflowError.invalidRunTransition(from: runValue.status, to: .running) }
             let itemsNow = try validatedItemsForExclusiveMutation(db, runValue: runValue)
             for var item in itemsNow where item.state != .completed && (!failedOnly || item.state == .failed) {
@@ -474,7 +508,7 @@ actor WorkflowStore {
         try transaction { db in
             var runs: [WorkflowRun] = []
             var stmt: OpaquePointer?
-            let prepared = sqlite3_prepare_v2(db, "SELECT status,payload FROM workflow_run WHERE status='running' ORDER BY rowid", -1, &stmt, nil)
+            let prepared = sqlite3_prepare_v2(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE status='running' ORDER BY rowid", -1, &stmt, nil)
             guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
             defer { sqlite3_finalize(stmt) }
             var step = sqlite3_step(stmt)

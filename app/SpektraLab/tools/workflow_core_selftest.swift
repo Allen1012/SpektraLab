@@ -350,36 +350,103 @@ private struct V1Fixture {
 
     @MainActor
     private static func checkScalarConsistencyAndAtomicRecovery(root: URL, check: inout WorkflowCheck) async {
-        let mismatches: [(String, String, String, (WorkflowStore, V1Fixture) async throws -> Void)] = [
-            ("project", "UPDATE workflow_project SET stage='cullingReady'", "project stage mismatch", { store, fixture in _ = try await store.project(fixture.project.id) }),
-            ("item", "UPDATE workflow_item SET state='completed'", "item state mismatch", { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
-            ("run", "UPDATE workflow_run SET status='running'", "run status mismatch", { store, fixture in _ = try await store.run(id: fixture.run.id) })
+        struct ScalarMismatch {
+            let name: String
+            let mutate: (URL, V1Fixture) throws -> Void
+            let read: (WorkflowStore, V1Fixture) async throws -> Void
+        }
+        let otherProjectID = UUID()
+        let otherItemID = UUID()
+        let otherRunID = UUID()
+        let otherCheckpointID = UUID()
+        let mismatches: [ScalarMismatch] = [
+            .init(name: "project id", mutate: { url, fixture in
+                try execute(at: url, sql: "UPDATE workflow_project SET id=? WHERE id=?", values: [.text(otherProjectID.uuidString), .text(fixture.project.id.uuidString)])
+            }, read: { store, _ in _ = try await store.project(otherProjectID) }),
+            .init(name: "project title", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_project SET title='Changed'") },
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "project stage", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_project SET stage='cullingReady'") },
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "project version", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_project SET version=99") },
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "item id", mutate: { url, fixture in
+                try execute(at: url, sql: "UPDATE workflow_item SET id=? WHERE id=?", values: [.text(otherItemID.uuidString), .text(fixture.item.id.uuidString)])
+            }, read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "item project", mutate: { url, _ in
+                try execute(at: url, sql: "UPDATE workflow_item SET project_id=?", values: [.text(otherProjectID.uuidString)])
+            }, read: { store, _ in _ = try await store.items(projectID: otherProjectID) }),
+            .init(name: "item photo reference", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_item SET photo_reference='other/photo'") },
+                  read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "item state", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_item SET state='completed'") },
+                  read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "item version", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_item SET version=99") },
+                  read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "run id", mutate: { url, fixture in
+                try execute(at: url, sql: "UPDATE workflow_run SET id=? WHERE id=?", values: [.text(otherRunID.uuidString), .text(fixture.run.id.uuidString)])
+            }, read: { store, _ in _ = try await store.run(id: otherRunID) }),
+            .init(name: "run project", mutate: { url, _ in
+                try execute(at: url, sql: "UPDATE workflow_run SET project_id=?", values: [.text(otherProjectID.uuidString)])
+            }, read: { store, fixture in _ = try await store.run(id: fixture.run.id) }),
+            .init(name: "run status", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_run SET status='running'") },
+                  read: { store, fixture in _ = try await store.run(id: fixture.run.id) }),
+            .init(name: "run idempotency key", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_run SET idempotency_key='other-key'") },
+                  read: { store, fixture in _ = try await store.run(id: fixture.run.id) }),
+            .init(name: "checkpoint id", mutate: { url, fixture in
+                try execute(at: url, sql: "UPDATE workflow_checkpoint SET id=? WHERE id=?", values: [.text(otherCheckpointID.uuidString), .text(fixture.checkpoint.id.uuidString)])
+            }, read: { store, fixture in _ = try await store.latestCheckpoint(runID: fixture.run.id) }),
+            .init(name: "checkpoint run", mutate: { url, _ in
+                try execute(at: url, sql: "UPDATE workflow_checkpoint SET run_id=?", values: [.text(otherRunID.uuidString)])
+            }, read: { store, _ in _ = try await store.latestCheckpoint(runID: otherRunID) }),
+            .init(name: "checkpoint sequence", mutate: { url, _ in try execute(at: url, sql: "UPDATE workflow_checkpoint SET sequence=99") },
+                  read: { store, fixture in _ = try await store.latestCheckpoint(runID: fixture.run.id) })
         ]
-        for (name, sql, message, read) in mismatches {
-            let url = root.appendingPathComponent("scalar-mismatch-\(name).sqlite")
+        for value in mismatches {
+            let slug = value.name.replacingOccurrences(of: " ", with: "-")
+            let url = root.appendingPathComponent("scalar-mismatch-\(slug).sqlite")
             do {
                 let fixture = try createV2Fixture(at: url)
-                try execute(at: url, sql: sql)
+                try value.mutate(url, fixture)
                 do {
-                    try await read(WorkflowStore(url: url), fixture)
-                    check.expect(false, message)
+                    try await value.read(WorkflowStore(url: url), fixture)
+                    check.expect(false, "\(value.name) mismatch is rejected")
                 } catch WorkflowError.corruptDatabase {
-                    check.expect(true, message)
-                } catch { check.failure(message, error) }
-            } catch { check.failure("\(name) scalar mismatch fixture", error) }
+                    check.expect(true, "\(value.name) mismatch is rejected")
+                } catch { check.failure("\(value.name) mismatch", error) }
+            } catch { check.failure("\(value.name) mismatch fixture", error) }
         }
 
-        let unknownColumnURL = root.appendingPathComponent("unknown-run-column.sqlite")
-        do {
-            let fixture = try createV2Fixture(at: unknownColumnURL)
-            try execute(at: unknownColumnURL, sql: "UPDATE workflow_run SET status='futureStatus'")
+        struct UnknownScalar {
+            let name: String
+            let type: String
+            let rawValue: String
+            let sql: String
+            let read: (WorkflowStore, V1Fixture) async throws -> Void
+        }
+        let unknownScalars: [UnknownScalar] = [
+            .init(name: "project stage column", type: "WorkflowStage", rawValue: "futureStage",
+                  sql: "UPDATE workflow_project SET stage='futureStage'",
+                  read: { store, fixture in _ = try await store.project(fixture.project.id) }),
+            .init(name: "item state column", type: "WorkflowItemState", rawValue: "futureItemState",
+                  sql: "UPDATE workflow_item SET state='futureItemState'",
+                  read: { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            .init(name: "run status column", type: "WorkflowRunStatus", rawValue: "futureStatus",
+                  sql: "UPDATE workflow_run SET status='futureStatus'",
+                  read: { store, fixture in _ = try await store.run(id: fixture.run.id) })
+        ]
+        for value in unknownScalars {
+            let slug = value.name.replacingOccurrences(of: " ", with: "-")
+            let url = root.appendingPathComponent("unknown-scalar-\(slug).sqlite")
             do {
-                _ = try await WorkflowStore(url: unknownColumnURL).run(id: fixture.run.id)
-                check.expect(false, "unknown scalar run status is rejected")
-            } catch WorkflowError.unsupportedData(let type, let rawValue) {
-                check.expect(type == "WorkflowRunStatus" && rawValue == "futureStatus", "unknown scalar run status is structured")
-            } catch { check.failure("unknown scalar run status", error) }
-        } catch { check.failure("unknown scalar run fixture", error) }
+                let fixture = try createV2Fixture(at: url)
+                try execute(at: url, sql: value.sql)
+                do {
+                    try await value.read(WorkflowStore(url: url), fixture)
+                    check.expect(false, "\(value.name) is rejected")
+                } catch WorkflowError.unsupportedData(let type, let rawValue) {
+                    check.expect(type == value.type && rawValue == value.rawValue, "\(value.name) is structured")
+                } catch { check.failure(value.name, error) }
+            } catch { check.failure("\(value.name) fixture", error) }
+        }
 
         let recoveryURL = root.appendingPathComponent("atomic-recovery.sqlite")
         do {
