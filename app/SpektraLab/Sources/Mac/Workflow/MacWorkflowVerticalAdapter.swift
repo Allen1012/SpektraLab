@@ -49,11 +49,7 @@ final class MacWorkflowVerticalAdapter: WorkflowVerticalAdapter {
         if let captured = row.capturedLocal { metadata["capturedLocal"] = captured }
         if let camera = row.cameraModel { metadata["cameraModel"] = camera }
         if let color = row.colorLabel { metadata["colorLabel"] = String(color.rawValue) }
-        metadata["parentFolder"] = row.url.deletingLastPathComponent().lastPathComponent
-        let stem = row.url.deletingPathExtension().lastPathComponent
-        if let prefix = stem.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == " " }).first, !prefix.isEmpty {
-            metadata["productCode"] = String(prefix)
-        }
+        metadata["parentFolder"] = row.url.deletingLastPathComponent().standardizedFileURL.path
         return WorkflowPhotoSnapshot(reference: data.base64EncodedString(),
                                      sourceFingerprint: row.url.standardizedFileURL.path + "#" + (row.id.variant ?? "primary"),
                                      capturedAt: row.captureDate, metadata: metadata)

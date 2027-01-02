@@ -200,28 +200,34 @@ enum WorkflowProductCullingRules {
                 let metadata = item.photo.metadata
                 let unreadable = metadata["unreadable"] == "true"
                 let severe = metadata["severeExposure"] == "true"
+                let highlight = metadata["highlightRisk"] == "true"
+                let colourRisk = metadata["colourRisk"] == "true"
+                let backgroundRisk = metadata["backgroundRisk"] == "true"
+                let foodColourRisk = subtype == .food && metadata["foodColourRisk"] == "true"
+                let foodTextureRisk = subtype == .food && metadata["foodTextureRisk"] == "true"
+                let representativeRisk = unreadable || severe || highlight || colourRisk || backgroundRisk
+                    || foodColourRisk || foodTextureRisk
                 var reasons: [WorkflowCullingReason] = []
                 let suggestion: WorkflowCullingSuggestion
                 if position == representative {
-                    suggestion = unreadable ? .review : .keep
+                    suggestion = representativeRisk ? .review : .keep
                     reasons.append(.productRepresentative)
                 } else if unreadable {
                     suggestion = .suggestReject
-                    reasons.append(.unreadableSource)
-                } else if severe || metadata["highlightRisk"] == "true" {
+                } else if severe || highlight {
                     suggestion = .suggestReject
-                    reasons.append(.highlightRisk)
                 } else {
                     suggestion = .review
                     reasons.append(.duplicateSequence)
                 }
-                if metadata["productCode"] == nil { reasons.append(.missingProductCode) }
-                if metadata["colourRisk"] == "true" { reasons.append(.colourConsistencyRisk) }
-                if metadata["backgroundRisk"] == "true" { reasons.append(.backgroundRisk) }
-                if subtype == .food {
-                    if metadata["foodColourRisk"] == "true" { reasons.append(.foodColourRisk) }
-                    if metadata["foodTextureRisk"] == "true" { reasons.append(.foodTextureRisk) }
-                }
+                if unreadable { reasons.append(.unreadableSource) }
+                if severe { reasons.append(.severeExposure) }
+                if highlight { reasons.append(.highlightRisk) }
+                if normalizedProductCode(metadata["productCode"]) == nil { reasons.append(.missingProductCode) }
+                if colourRisk { reasons.append(.colourConsistencyRisk) }
+                if backgroundRisk { reasons.append(.backgroundRisk) }
+                if foodColourRisk { reasons.append(.foodColourRisk) }
+                if foodTextureRisk { reasons.append(.foodTextureRisk) }
                 output.append(WorkflowCullingRecord(projectID: project.id, itemID: item.id,
                                                     groupKey: groupKey, position: position,
                                                     suggestion: suggestion, reasons: reasons,
@@ -232,16 +238,20 @@ enum WorkflowProductCullingRules {
     }
 
     private static func productKey(_ photo: WorkflowPhotoSnapshot) -> String {
-        if let code = photo.metadata["productCode"]?.trimmingCharacters(in: .whitespacesAndNewlines), !code.isEmpty {
+        if let code = normalizedProductCode(photo.metadata["productCode"]) {
             return "code:\(code.lowercased())"
         }
-        if let folder = photo.metadata["parentFolder"]?.trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty {
-            return "folder:\(folder.lowercased())"
+        if photo.metadata["groupByFolder"] == "true",
+           let folder = photo.metadata["parentFolder"]?.trimmingCharacters(in: .whitespacesAndNewlines), !folder.isEmpty {
+            return "folder:\(URL(fileURLWithPath: folder).standardizedFileURL.path.lowercased())"
         }
-        let name = photo.metadata["fileName"] ?? photo.reference
-        let stem = URL(fileURLWithPath: name).deletingPathExtension().lastPathComponent
-        let prefix = stem.split(whereSeparator: { $0 == "_" || $0 == "-" || $0 == " " }).first.map(String.init) ?? stem
-        return "prefix:\(prefix.lowercased())"
+        // Without a user/source-confirmed product identity, do not guess from camera file names.
+        return "photo:\(photo.sourceFingerprint.lowercased())"
+    }
+
+    private static func normalizedProductCode(_ raw: String?) -> String? {
+        guard let value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
     }
 
     private static func score(_ item: WorkflowItem, highRating: Int) -> Int {

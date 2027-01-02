@@ -215,6 +215,25 @@ struct WorkflowStageAdvance: Sendable, Equatable {
     var reason: String
 }
 
+struct WorkflowCombinationScope: Codable, Equatable, Sendable {
+    var presetID: UUID
+    var projectKind: WorkflowProjectKind
+    var productKind: WorkflowProductKind?
+    var updatedAt: Date
+
+    init(presetID: UUID, projectKind: WorkflowProjectKind, productKind: WorkflowProductKind? = nil,
+         updatedAt: Date = Date()) {
+        self.presetID = presetID
+        self.projectKind = projectKind
+        self.productKind = productKind
+        self.updatedAt = updatedAt
+    }
+
+    func matches(project: WorkflowProject) -> Bool {
+        project.kind == projectKind && project.productKind == productKind
+    }
+}
+
 enum WorkflowStateMachine {
     static func permits(_ from: WorkflowStage, _ to: WorkflowStage, actor: WorkflowActorKind) throws {
         let allowed: [WorkflowStage: Set<WorkflowStage>] = [

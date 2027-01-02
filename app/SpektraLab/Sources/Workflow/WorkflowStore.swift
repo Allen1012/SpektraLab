@@ -4,7 +4,7 @@ import Foundation
 import SQLite3
 
 actor WorkflowStore {
-    static let schema: Int32 = 3
+    static let schema: Int32 = 4
     static func file(in root: URL) -> URL { root.appendingPathComponent("Workflow", isDirectory: true).appendingPathComponent("workflow.sqlite") }
 
     enum FaultPoint: String, Sendable { case state, audit, checkpoint, migrationFirstColumn, migrationSecondColumn, migrationVersion }
@@ -86,6 +86,11 @@ actor WorkflowStore {
                       item_id TEXT NOT NULL REFERENCES workflow_item(id) ON DELETE CASCADE,
                       group_key TEXT NOT NULL, version INTEGER NOT NULL, payload BLOB NOT NULL,
                       UNIQUE(project_id, item_id));
+                    CREATE TABLE IF NOT EXISTS workflow_combination_scope(
+                      preset_id TEXT PRIMARY KEY NOT NULL,
+                      project_kind TEXT NOT NULL,
+                      product_kind TEXT,
+                      payload BLOB NOT NULL);
                     """)
                 if found == 1 {
                     try Self.exec(handle, "ALTER TABLE workflow_audit ADD COLUMN old_run_status TEXT;")
@@ -269,6 +274,19 @@ actor WorkflowStore {
         guard value.id == id, value.projectID == projectID, value.itemID == itemID,
               value.groupKey == groupKey, value.version == version else {
             throw WorkflowError.corruptDatabase("workflow_culling scalar columns disagree with payload")
+        }
+        return value
+    }
+
+    private static func combinationScopeRow(_ stmt: OpaquePointer) throws -> WorkflowCombinationScope {
+        let presetID = try requiredUUID(stmt, 0, table: "workflow_combination_scope", field: "preset_id")
+        guard let projectKind = try persistedEnum(WorkflowProjectKind.self, rawValue: text(stmt, 1)) else {
+            throw WorkflowError.corruptDatabase("workflow_combination_scope project_kind is null")
+        }
+        let productKind = try persistedEnum(WorkflowProductKind.self, rawValue: text(stmt, 2))
+        let value = try decode(WorkflowCombinationScope.self, blob(stmt, 3))
+        guard value.presetID == presetID, value.projectKind == projectKind, value.productKind == productKind else {
+            throw WorkflowError.corruptDatabase("workflow_combination_scope scalar columns disagree with payload")
         }
         return value
     }
@@ -766,6 +784,40 @@ actor WorkflowStore {
         return value
     }
 
+    func setCombinationScope(_ scope: WorkflowCombinationScope, actor: WorkflowActorKind = .user) throws {
+        guard actor == .user else { throw WorkflowError.humanConfirmationRequired(.batchReady) }
+        guard scope.projectKind == .event ? scope.productKind == nil : scope.productKind != nil else {
+            throw WorkflowError.corruptDatabase("combination scope kind and product subtype disagree")
+        }
+        try transaction { db in
+            try run(db, "INSERT INTO workflow_combination_scope(preset_id,project_kind,product_kind,payload) VALUES(?,?,?,?) ON CONFLICT(preset_id) DO UPDATE SET project_kind=excluded.project_kind,product_kind=excluded.product_kind,payload=excluded.payload",
+                    [scope.presetID.uuidString, scope.projectKind.rawValue,
+                     scope.productKind?.rawValue as Any, try Self.data(scope)])
+        }
+    }
+
+    func combinationScope(presetID: UUID) throws -> WorkflowCombinationScope? {
+        try one(try database(), "SELECT preset_id,project_kind,product_kind,payload FROM workflow_combination_scope WHERE preset_id=?", [presetID.uuidString]) {
+            try Self.combinationScopeRow($0)
+        }
+    }
+
+    func combinationScopes() throws -> [WorkflowCombinationScope] {
+        let db = try database()
+        var output: [WorkflowCombinationScope] = []
+        var stmt: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, "SELECT preset_id,project_kind,product_kind,payload FROM workflow_combination_scope ORDER BY rowid", -1, &stmt, nil)
+        guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
+        defer { sqlite3_finalize(stmt) }
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            output.append(try Self.combinationScopeRow(stmt))
+            step = sqlite3_step(stmt)
+        }
+        guard step == SQLITE_DONE else { throw Self.sqliteError(db, code: step) }
+        return output
+    }
+
     func audits(projectID: UUID) throws -> [WorkflowAuditEntry] {
         let db = try database(); var rows: [WorkflowAuditEntry] = []; var stmt: OpaquePointer?
         let prepared = sqlite3_prepare_v2(db, "SELECT id,project_id,run_id,old_stage,new_stage,old_run_status,new_run_status,reason,actor,created_at FROM workflow_audit WHERE project_id=? ORDER BY id", -1, &stmt, nil)
@@ -780,6 +832,7 @@ actor WorkflowStore {
             }
             let runID: UUID?
             if let runText = text(2) {
+
                 guard let parsed = UUID(uuidString: runText) else { throw WorkflowError.corruptDatabase("invalid audit run identifier") }
                 runID = parsed
             } else {

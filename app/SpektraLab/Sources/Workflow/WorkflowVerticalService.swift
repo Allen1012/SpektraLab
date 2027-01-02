@@ -19,6 +19,7 @@ struct WorkflowApprovedExport: Equatable, Sendable {
 private struct WorkflowVerticalCommandSnapshot: Codable, Equatable, Sendable {
     var photoReferences: [String]
     var settingsSnapshot: Data
+    var combinationScope: WorkflowCombinationScope
 }
 
 private struct WorkflowExportCommandSnapshot: Codable, Equatable, Sendable {
@@ -43,6 +44,7 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
     case emptyProject
     case insufficientPhotos(minimum: Int)
     case wrongProjectKind
+    case invalidTemplate
     case wrongStage(expected: WorkflowStage, actual: WorkflowStage)
     case deliveryFailed([String])
     case cullingIncomplete
@@ -53,6 +55,7 @@ enum WorkflowVerticalError: Error, Equatable, Sendable, LocalizedError {
         case .emptyProject: L(shown: "Choose photographs before creating a workflow project.")
         case .insufficientPhotos(let minimum): L(shown: "Choose at least \(minimum) photographs for this workflow.")
         case .wrongProjectKind: L(shown: "This workflow project uses another template.")
+        case .invalidTemplate: L(shown: "Choose a product subtype only for a product workflow.")
         case .wrongStage(let expected, let actual): L(shown: "Workflow stage is \(actual.rawValue), expected \(expected.rawValue).")
         case .deliveryFailed(let failures): L(shown: "Some files were not delivered: \(failures.joined(separator: "; "))")
         case .cullingIncomplete: L(shown: "Review every photograph and keep at least one candidate in each group.")
@@ -76,6 +79,9 @@ final class WorkflowVerticalService {
                        sourceID: String, photos: [WorkflowPhotoSnapshot]) async throws -> WorkflowProject {
         guard !photos.isEmpty else { throw WorkflowVerticalError.emptyProject }
         guard photos.count >= 2 else { throw WorkflowVerticalError.insufficientPhotos(minimum: 2) }
+        guard kind == .event ? productKind == nil : productKind != nil else {
+            throw WorkflowVerticalError.invalidTemplate
+        }
         return try await workflow.createProject(title: title, kind: kind, productKind: productKind,
                                                 sourceID: sourceID, photos: photos)
     }
@@ -132,6 +138,9 @@ final class WorkflowVerticalService {
                 throw WorkflowError.projectBusy(project.id)
             }
             let approved = try JSONDecoder().decode(WorkflowVerticalCommandSnapshot.self, from: prior.inputSnapshot)
+            guard approved.combinationScope.matches(project: project) else {
+                throw WorkflowError.corruptDatabase("approved combination scope disagrees with the project template")
+            }
             settingsSnapshot = approved.settingsSnapshot
             references = approved.photoReferences
             input = prior.inputSnapshot
@@ -141,9 +150,14 @@ final class WorkflowVerticalService {
             let scope = try await confirmedScope(projectID: project.id)
             references = scope.references
             guard let presetID else { throw WorkflowError.notFound("approved edit combination") }
+            guard let combinationScope = try await workflow.combinationScope(presetID: presetID),
+                  combinationScope.matches(project: project) else {
+                throw WorkflowError.notFound("edit combination is not assigned to this workflow template")
+            }
             settingsSnapshot = try adapter.combinationSnapshot(presetID: presetID)
             input = try JSONEncoder().encode(WorkflowVerticalCommandSnapshot(photoReferences: references,
-                                                                              settingsSnapshot: settingsSnapshot))
+                                                                              settingsSnapshot: settingsSnapshot,
+                                                                              combinationScope: combinationScope))
             let begun = try await workflow.beginApprovedRun(
                 projectID: project.id, expectedProjectVersion: project.version,
                 steps: [

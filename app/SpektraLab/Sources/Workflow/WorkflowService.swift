@@ -171,6 +171,23 @@ final class WorkflowService {
         return try await store.manifests(projectID: projectID)
     }
 
+    func combinationScopes() async throws -> [WorkflowCombinationScope] {
+        try await ensureRecovered()
+        return try await store.combinationScopes()
+    }
+
+    func setCombinationScope(presetID: UUID, projectKind: WorkflowProjectKind,
+                             productKind: WorkflowProductKind?) async throws {
+        try await ensureRecovered()
+        try await store.setCombinationScope(.init(presetID: presetID, projectKind: projectKind,
+                                                  productKind: productKind), actor: .user)
+    }
+
+    func combinationScope(presetID: UUID) async throws -> WorkflowCombinationScope? {
+        try await ensureRecovered()
+        return try await store.combinationScope(presetID: presetID)
+    }
+
     func analyzeCulling(projectID: UUID) async throws -> [WorkflowCullingRecord] {
         try await ensureRecovered()
         guard let project = try await store.project(projectID) else { throw WorkflowError.notFound(projectID.uuidString) }
