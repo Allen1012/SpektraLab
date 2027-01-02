@@ -20,6 +20,8 @@ struct MacWorkflowSheet: View {
     private enum OperationKind { case ordinary, atomicEdit, export }
 
     @State private var manifests: [DeliveryManifest] = []
+    @State private var cullingRecords: [WorkflowCullingRecord] = []
+    @State private var workflowItems: [WorkflowItem] = []
     @State private var existingProjects: [WorkflowProject] = []
     @State private var busy = false
     @State private var error: String?
@@ -95,9 +97,19 @@ struct MacWorkflowSheet: View {
         Divider()
         switch value.stage {
         case .created:
-            Text(L(shown: "Review the frozen photographs before confirming the selection."))
-            Button(L(shown: "Confirm Selection")) { perform(confirmSelection) }
-                .buttonStyle(.borderedProminent).disabled(busy)
+            if cullingRecords.isEmpty {
+                Text(L(shown: "Analyze the frozen photographs before confirming the selection."))
+                Button(L(shown: "Analyze Selection")) { perform(analyzeSelection) }
+                    .buttonStyle(.borderedProminent).disabled(busy)
+            } else {
+                cullingReview
+                HStack {
+                    Button(L(shown: "Accept Suggestions")) { perform(acceptSuggestions) }
+                    Button(L(shown: "Confirm Selection")) { perform(confirmSelection) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!selectionReady || busy)
+                }
+            }
         case .selectionConfirmed, .batchProcessing:
             if value.stage == .selectionConfirmed {
                 Picker(L("Edit Combinations"), selection: $presetID) {
@@ -143,6 +155,40 @@ struct MacWorkflowSheet: View {
         default:
             ProgressView().controlSize(.small)
             Text(L(shown: "This minimal workflow is processing its current step."))
+        }
+    }
+
+    private var selectionReady: Bool {
+        guard !cullingRecords.isEmpty, cullingRecords.allSatisfy({ $0.decision != nil }) else { return false }
+        return Dictionary(grouping: cullingRecords, by: \.groupKey).values
+            .allSatisfy { group in group.contains { $0.decision == .keep } }
+    }
+
+    private var cullingReview: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(L(shown: "Selection Review")).font(.headline)
+            ForEach(cullingRecords.sorted { ($0.groupKey, $0.position) < ($1.groupKey, $1.position) }) { record in
+                let item = workflowItems.first { $0.id == record.itemID }
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item?.photo.metadata["fileName"] ?? item?.photo.reference ?? record.itemID.uuidString)
+                            .lineLimit(1)
+                        Text(L(shown: "Group \(record.groupKey) · Suggested \(record.suggestion.rawValue) · \(record.reasons.map(\.rawValue).joined(separator: ", "))"))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Spacer()
+                    Menu(record.decision?.rawValue ?? L(shown: "Not Reviewed")) {
+                        Button(L(shown: "Keep")) { perform { try await decide(record, .keep) } }
+                        Button(L(shown: "Review")) { perform { try await decide(record, .review) } }
+                        Button(L(shown: "Reject")) { perform { try await decide(record, .reject) } }
+                        if record.decision != nil {
+                            Divider()
+                            Button(L(shown: "Restore Suggestion")) { perform { try await restoreSuggestion(record) } }
+                        }
+                    }
+                }
+                Divider()
+            }
         }
     }
 
@@ -204,6 +250,8 @@ struct MacWorkflowSheet: View {
             }
         }
         if let saved = try? await vertical.deliveries(projectID: id) { manifests = saved }
+        if let records = try? await model.workflow.cullingRecords(projectID: id) { cullingRecords = records }
+        if let items = try? await model.workflow.items(projectID: id) { workflowItems = items }
     }
 
     @MainActor
@@ -222,6 +270,31 @@ struct MacWorkflowSheet: View {
         let sourceID = selection.rows.first?.id.source.uuidString ?? ""
         project = try await vertical.createEventProject(title: title.trimmingCharacters(in: .whitespacesAndNewlines),
                                                         sourceID: sourceID, photos: photos)
+    }
+
+    @MainActor
+    private func analyzeSelection() async throws {
+        guard let id = project?.id else { return }
+        cullingRecords = try await model.workflow.analyzeEventCulling(projectID: id)
+        workflowItems = try await model.workflow.items(projectID: id)
+    }
+
+    @MainActor
+    private func acceptSuggestions() async throws {
+        guard let id = project?.id else { return }
+        cullingRecords = try await model.workflow.acceptCullingSuggestions(projectID: id)
+    }
+
+    @MainActor
+    private func decide(_ record: WorkflowCullingRecord, _ decision: WorkflowCullingDecision) async throws {
+        _ = try await model.workflow.decideCulling(recordID: record.id, expectedVersion: record.version, decision: decision)
+        if let id = project?.id { cullingRecords = try await model.workflow.cullingRecords(projectID: id) }
+    }
+
+    @MainActor
+    private func restoreSuggestion(_ record: WorkflowCullingRecord) async throws {
+        _ = try await model.workflow.clearCullingDecision(recordID: record.id, expectedVersion: record.version)
+        if let id = project?.id { cullingRecords = try await model.workflow.cullingRecords(projectID: id) }
     }
 
     @MainActor
