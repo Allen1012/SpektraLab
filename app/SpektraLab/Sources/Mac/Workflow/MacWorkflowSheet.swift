@@ -24,6 +24,7 @@ struct MacWorkflowSheet: View {
     @State private var manifests: [DeliveryManifest] = []
     @State private var cullingRecords: [WorkflowCullingRecord] = []
     @State private var workflowItems: [WorkflowItem] = []
+    @State private var combinationScopes: [WorkflowCombinationScope] = []
     @State private var existingProjects: [WorkflowProject] = []
     @State private var busy = false
     @State private var error: String?
@@ -31,6 +32,11 @@ struct MacWorkflowSheet: View {
     @State private var operationTask: Task<Void, Never>?
 
     private var vertical: WorkflowVerticalService { model.workflowVertical }
+    private var availablePresets: [LookPreset] {
+        guard let project else { return [] }
+        let allowed = Set(combinationScopes.filter { $0.matches(project: project) }.map(\.presetID))
+        return model.presets.presets.filter { allowed.contains($0.id) }
+    }
 
     var body: some View {
         NavigationStack {
@@ -128,7 +134,12 @@ struct MacWorkflowSheet: View {
             if value.stage == .selectionConfirmed {
                 Picker(L("Edit Combinations"), selection: $presetID) {
                     Text(L(shown: "Choose a combination")).tag(UUID?.none)
-                    ForEach(model.presets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
+                    ForEach(availablePresets) { preset in Text(preset.name).tag(Optional(preset.id)) }
+                }
+                Menu(L(shown: "Assign Combination to This Template")) {
+                    ForEach(model.presets.presets) { preset in
+                        Button(preset.name) { perform { try await assignCombination(preset.id) } }
+                    }
                 }
             } else {
                 Text(L(shown: "Retry uses the combination snapshot approved for the failed run."))
@@ -247,9 +258,11 @@ struct MacWorkflowSheet: View {
 
     @MainActor
     private func loadExistingProjects() async {
+        combinationScopes = (try? await model.workflow.combinationScopes()) ?? []
         existingProjects = ((try? await model.workflow.projects()) ?? [])
             .filter { $0.stage != .delivered }
             .sorted { $0.updatedAt > $1.updatedAt }
+        if let presetID, !availablePresets.contains(where: { $0.id == presetID }) { self.presetID = nil }
     }
 
     @MainActor
@@ -317,6 +330,15 @@ struct MacWorkflowSheet: View {
     private func confirmSelection() async throws {
         guard let id = project?.id else { return }
         project = try await vertical.confirmSelection(projectID: id)
+    }
+
+    @MainActor
+    private func assignCombination(_ id: UUID) async throws {
+        guard let project else { return }
+        try await model.workflow.setCombinationScope(presetID: id, projectKind: project.kind,
+                                                     productKind: project.productKind)
+        combinationScopes = try await model.workflow.combinationScopes()
+        presetID = id
     }
 
     @MainActor
