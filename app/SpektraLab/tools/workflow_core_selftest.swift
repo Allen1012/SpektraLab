@@ -43,6 +43,9 @@ private struct V1Fixture {
         await checkUnknownEnums(root: root, check: &check)
         await checkCorruptionClassification(root: root, check: &check)
         await checkLifecycleAndService(root: root, check: &check)
+        await checkRunCompletionAndRecoveryBarrier(root: root, check: &check)
+        await checkScalarConsistencyAndAtomicRecovery(root: root, check: &check)
+        await checkTemporaryStoreCleanup(root: root, check: &check)
         await checkExistingCoreBehavior(root: root, check: &check)
 
         print("workflow core checks: \(check.passed) passed, \(check.failed) failed")
@@ -260,7 +263,7 @@ private struct V1Fixture {
             _ = try await store.setRun(run.id, to: .running, reason: "start")
             _ = try await store.setRun(run.id, to: .failed, failure: .stepFailed, reason: "fail")
             var changed = item; changed.state = .cancelled
-            _ = try await store.updateItem(changed, expectedVersion: item.version, reason: "external update")
+            _ = try await store.updateItemOutsideRun(changed, expectedVersion: item.version, reason: "external update")
             do {
                 _ = try await store.retryRun(runID: run.id, failedOnly: false, reason: "retry")
                 check.expect(false, "retry rejects a newer project item version")
@@ -294,6 +297,133 @@ private struct V1Fixture {
     }
 
     @MainActor
+    private static func checkRunCompletionAndRecoveryBarrier(root: URL, check: inout WorkflowCheck) async {
+        let completionURL = root.appendingPathComponent("run-completion.sqlite")
+        do {
+            let store = WorkflowStore(url: completionURL)
+            let coordinator = WorkflowCoordinator(store: store)
+            let photos = [
+                WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a"),
+                WorkflowPhotoSnapshot(reference: "source/b", sourceFingerprint: "sha-b")
+            ]
+            let project = WorkflowProject(title: "Completion", kind: .event, sourceID: "catalog", photoSnapshot: photos)
+            let items = photos.map { WorkflowItem(projectID: project.id, photo: $0) }
+            _ = try await store.create(project, items: items)
+            let run = try await store.createRun(projectID: project.id, operation: "complete", inputSnapshot: Data(), idempotencyKey: "complete")
+            _ = try await coordinator.start(runID: run.id)
+            try await coordinator.complete(runID: run.id, itemID: items[0].id, expectedVersion: items[0].version)
+            do {
+                _ = try await coordinator.finish(runID: run.id)
+                check.expect(false, "run cannot finish while a frozen item remains pending")
+            } catch WorkflowError.checkpointConflict {
+                check.expect(true, "run cannot finish while a frozen item remains pending")
+            } catch { check.failure("incomplete run finish", error) }
+            try await coordinator.complete(runID: run.id, itemID: items[1].id, expectedVersion: items[1].version)
+            let finished = try await coordinator.finish(runID: run.id)
+            check.expect(finished.status == .completed, "coordinator finishes a fully completed run")
+            let audits = try await store.audits(projectID: project.id)
+            check.expect(audits.contains { $0.runID == run.id && $0.oldRunStatus == .running && $0.newRunStatus == .completed },
+                         "run completion writes structured status audit")
+            let next = try await store.createRun(projectID: project.id, operation: "next", inputSnapshot: Data(), idempotencyKey: "next")
+            let nextStarted = try await coordinator.start(runID: next.id)
+            check.expect(nextStarted.status == .running, "finishing releases the project for its next run")
+            try await coordinator.cancel(runID: next.id)
+        } catch { check.failure("run completion and project release", error) }
+
+        let barrierURL = root.appendingPathComponent("recovery-barrier.sqlite")
+        do {
+            let setup = WorkflowStore(url: barrierURL)
+            let photo = WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")
+            let project = WorkflowProject(title: "Recovery Barrier", kind: .event, sourceID: "catalog", photoSnapshot: [photo])
+            _ = try await setup.create(project, items: [WorkflowItem(projectID: project.id, photo: photo)])
+            let old = try await setup.createRun(projectID: project.id, operation: "old", inputSnapshot: Data(), idempotencyKey: "old")
+            _ = try await setup.setRun(old.id, to: .running, reason: "old launch")
+
+            let service = WorkflowService(url: barrierURL)
+            let current = try await service.startTestRun(projectID: project.id, operation: "current", input: Data(), idempotencyKey: "current")
+            check.expect(try await service.run(old.id)?.status == .interrupted,
+                         "service operations await launch recovery before creating a new run")
+            check.expect(current.status == .running, "new run starts only after prior running work is interrupted")
+            try await service.cancel(runID: current.id)
+        } catch { check.failure("service recovery barrier", error) }
+    }
+
+    @MainActor
+    private static func checkScalarConsistencyAndAtomicRecovery(root: URL, check: inout WorkflowCheck) async {
+        let mismatches: [(String, String, String, (WorkflowStore, V1Fixture) async throws -> Void)] = [
+            ("project", "UPDATE workflow_project SET stage='cullingReady'", "project stage mismatch", { store, fixture in _ = try await store.project(fixture.project.id) }),
+            ("item", "UPDATE workflow_item SET state='completed'", "item state mismatch", { store, fixture in _ = try await store.items(projectID: fixture.project.id) }),
+            ("run", "UPDATE workflow_run SET status='running'", "run status mismatch", { store, fixture in _ = try await store.run(id: fixture.run.id) })
+        ]
+        for (name, sql, message, read) in mismatches {
+            let url = root.appendingPathComponent("scalar-mismatch-\(name).sqlite")
+            do {
+                let fixture = try createV2Fixture(at: url)
+                try execute(at: url, sql: sql)
+                do {
+                    try await read(WorkflowStore(url: url), fixture)
+                    check.expect(false, message)
+                } catch WorkflowError.corruptDatabase {
+                    check.expect(true, message)
+                } catch { check.failure(message, error) }
+            } catch { check.failure("\(name) scalar mismatch fixture", error) }
+        }
+
+        let unknownColumnURL = root.appendingPathComponent("unknown-run-column.sqlite")
+        do {
+            let fixture = try createV2Fixture(at: unknownColumnURL)
+            try execute(at: unknownColumnURL, sql: "UPDATE workflow_run SET status='futureStatus'")
+            do {
+                _ = try await WorkflowStore(url: unknownColumnURL).run(id: fixture.run.id)
+                check.expect(false, "unknown scalar run status is rejected")
+            } catch WorkflowError.unsupportedData(let type, let rawValue) {
+                check.expect(type == "WorkflowRunStatus" && rawValue == "futureStatus", "unknown scalar run status is structured")
+            } catch { check.failure("unknown scalar run status", error) }
+        } catch { check.failure("unknown scalar run fixture", error) }
+
+        let recoveryURL = root.appendingPathComponent("atomic-recovery.sqlite")
+        do {
+            let store = WorkflowStore(url: recoveryURL)
+            let firstProject = WorkflowProject(title: "First Recovery", kind: .event, sourceID: "catalog", photoSnapshot: [])
+            let secondProject = WorkflowProject(title: "Second Recovery", kind: .event, sourceID: "catalog", photoSnapshot: [])
+            _ = try await store.create(firstProject, items: [])
+            _ = try await store.create(secondProject, items: [])
+            let firstRun = try await store.createRun(projectID: firstProject.id, operation: "first", inputSnapshot: Data(), idempotencyKey: "first")
+            let secondRun = try await store.createRun(projectID: secondProject.id, operation: "second", inputSnapshot: Data(), idempotencyKey: "second")
+            _ = try await store.setRun(firstRun.id, to: .running, reason: "first")
+            _ = try await store.setRun(secondRun.id, to: .running, reason: "second")
+            try execute(at: recoveryURL, sql: "UPDATE workflow_run SET payload=? WHERE id=?",
+                        values: [.blob(Data("{invalid json".utf8)), .text(secondRun.id.uuidString)])
+            do {
+                _ = try await store.recoverInterruptedRuns()
+                check.expect(false, "batch recovery rejects a corrupt running record")
+            } catch WorkflowError.corruptDatabase {
+                check.expect(true, "batch recovery rejects a corrupt running record")
+            } catch { check.failure("atomic batch recovery", error) }
+            check.expect(try textValueAtURL(recoveryURL, sql: "SELECT status FROM workflow_run WHERE id=?", values: [.text(firstRun.id.uuidString)]) == WorkflowRunStatus.running.rawValue,
+                         "batch recovery rolls back earlier running records when a later record is corrupt")
+        } catch { check.failure("atomic recovery fixture", error) }
+    }
+
+    @MainActor
+    private static func checkTemporaryStoreCleanup(root: URL, check: inout WorkflowCheck) async {
+        let directory = root.appendingPathComponent("owned-temporary-workflow", isDirectory: true)
+        let database = directory.appendingPathComponent("workflow.sqlite")
+        do {
+            var service: WorkflowService? = WorkflowService(url: database, cleanupDirectory: directory)
+            _ = try await service?.projects()
+            check.expect(FileManager.default.fileExists(atPath: database.path), "temporary workflow database is created")
+            service = nil
+            for _ in 0..<20 where FileManager.default.fileExists(atPath: directory.path) {
+                await Task.yield()
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+            check.expect(!FileManager.default.fileExists(atPath: directory.path),
+                         "temporary workflow database, WAL and shared-memory files are removed with their owner")
+        } catch { check.failure("temporary workflow cleanup", error) }
+    }
+
+    @MainActor
     private static func checkExistingCoreBehavior(root: URL, check: inout WorkflowCheck) async {
         let url = root.appendingPathComponent("existing-core.sqlite")
         do {
@@ -324,6 +454,12 @@ private struct V1Fixture {
             } catch WorkflowError.idempotencyConflict {
                 check.expect(true, "idempotency key rejects different operation")
             } catch { check.failure("idempotency operation conflict", error) }
+            do {
+                _ = try await store.createRun(projectID: project.id, operation: "existing", inputSnapshot: Data("changed-input".utf8), idempotencyKey: "existing")
+                check.expect(false, "idempotency key rejects different input snapshot")
+            } catch WorkflowError.idempotencyConflict {
+                check.expect(true, "idempotency key rejects different input snapshot")
+            } catch { check.failure("idempotency input conflict", error) }
 
             let coordinator = WorkflowCoordinator(store: store)
             _ = try await coordinator.start(runID: run.id)
@@ -514,6 +650,10 @@ private struct V1Fixture {
         try bind(values, to: stmt)
         guard sqlite3_step(stmt) == SQLITE_ROW else { throw sqliteError(db) }
         return sqlite3_column_text(stmt, 0).map { String(cString: $0) }
+    }
+
+    private static func textValueAtURL(_ url: URL, sql: String, values: [SQLiteValue] = []) throws -> String? {
+        try withDatabase(at: url) { try textValue($0, sql: sql, values: values) }
     }
 
     private static func execute(at url: URL, sql: String, values: [SQLiteValue] = []) throws {
