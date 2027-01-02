@@ -236,6 +236,23 @@ actor WorkflowStore {
         return value
     }
 
+    private static func manifestRow(_ stmt: OpaquePointer) throws -> DeliveryManifest {
+        let id = try requiredUUID(stmt, 0, table: "delivery_manifest", field: "id")
+        let projectID = try requiredUUID(stmt, 1, table: "delivery_manifest", field: "project_id")
+        let runID: UUID?
+        if let raw = text(stmt, 2) {
+            guard let parsed = UUID(uuidString: raw) else { throw WorkflowError.corruptDatabase("delivery_manifest run_id is invalid") }
+            runID = parsed
+        } else {
+            runID = nil
+        }
+        let value = try decode(DeliveryManifest.self, blob(stmt, 3))
+        guard value.id == id, value.projectID == projectID, value.runID == runID else {
+            throw WorkflowError.corruptDatabase("delivery_manifest scalar columns disagree with payload")
+        }
+        return value
+    }
+
     private func one<T>(_ db: OpaquePointer, _ sql: String, _ values: [Any] = [], _ transform: (OpaquePointer) throws -> T) throws -> T? {
         var stmt: OpaquePointer?
         let prepared = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
@@ -579,7 +596,79 @@ actor WorkflowStore {
         return rows
     }
 
-    func save(_ manifest: DeliveryManifest) throws { try transaction { db in try run(db, "INSERT INTO delivery_manifest(id,project_id,run_id,payload) VALUES(?,?,?,?)", [manifest.id.uuidString, manifest.projectID.uuidString, manifest.runID?.uuidString as Any, try Self.data(manifest)]) } }
+    func save(_ manifest: DeliveryManifest) throws {
+        try transaction { db in
+            try run(db, "INSERT INTO delivery_manifest(id,project_id,run_id,payload) VALUES(?,?,?,?)",
+                    [manifest.id.uuidString, manifest.projectID.uuidString, manifest.runID?.uuidString as Any, try Self.data(manifest)])
+        }
+    }
+
+    /// Saves the manifest, completes its run and advances the project to delivered in one transaction.
+    func finalizeDelivery(_ manifest: DeliveryManifest, expectedProjectVersion: Int, reason: String) throws -> (WorkflowProject, WorkflowRun) {
+        try transaction { db in
+            guard let runID = manifest.runID,
+                  var runValue = try one(db, "SELECT id,project_id,status,idempotency_key,payload FROM workflow_run WHERE id=?", [runID.uuidString], { try Self.runRow($0) }),
+                  runValue.projectID == manifest.projectID else {
+                throw WorkflowError.notFound(manifest.runID?.uuidString ?? manifest.id.uuidString)
+            }
+            guard runValue.status == .running else {
+                throw WorkflowError.invalidRunTransition(from: runValue.status, to: .completed)
+            }
+            let currentItems = try items(projectID: runValue.projectID)
+            guard currentItems.count == runValue.itemVersions.count else { throw WorkflowError.checkpointConflict }
+            for item in currentItems {
+                guard runValue.itemVersions[item.id] == item.version else {
+                    throw WorkflowError.versionConflict(expected: runValue.itemVersions[item.id] ?? -1, actual: item.version)
+                }
+                guard item.state == .completed else { throw WorkflowError.checkpointConflict }
+            }
+            guard var project = try one(db, "SELECT id,title,stage,version,payload FROM workflow_project WHERE id=?", [manifest.projectID.uuidString], { try Self.projectRow($0) }) else {
+                throw WorkflowError.notFound(manifest.projectID.uuidString)
+            }
+            guard project.version == expectedProjectVersion else {
+                throw WorkflowError.versionConflict(expected: expectedProjectVersion, actual: project.version)
+            }
+            try WorkflowStateMachine.permits(project.stage, .delivered, actor: .system)
+
+            try run(db, "INSERT INTO delivery_manifest(id,project_id,run_id,payload) VALUES(?,?,?,?)",
+                    [manifest.id.uuidString, manifest.projectID.uuidString, runID.uuidString, try Self.data(manifest)])
+            let oldRun = runValue.status
+            runValue.status = .completed
+            runValue.failure = nil
+            runValue.endedAt = Date()
+            try run(db, "UPDATE workflow_run SET status=?,payload=? WHERE id=?",
+                    [runValue.status.rawValue, try Self.data(runValue), runValue.id.uuidString])
+            let oldStage = project.stage
+            project.stage = .delivered
+            project.version += 1
+            project.updatedAt = Date()
+            try run(db, "UPDATE workflow_project SET stage=?,version=?,payload=? WHERE id=?",
+                    [project.stage.rawValue, project.version, try Self.data(project), project.id.uuidString])
+            try audit(db, projectID: project.id, runID: runID, old: nil, new: nil,
+                      reason: L(shown: "delivery run completed"), actor: .system,
+                      oldRun: oldRun, newRun: .completed)
+            try audit(db, projectID: project.id, runID: runID, old: oldStage, new: .delivered,
+                      reason: reason, actor: .system)
+            return (project, runValue)
+        }
+    }
+
+    func manifests(projectID: UUID) throws -> [DeliveryManifest] {
+        let db = try database()
+        var output: [DeliveryManifest] = []
+        var stmt: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, "SELECT id,project_id,run_id,payload FROM delivery_manifest WHERE project_id=? ORDER BY rowid", -1, &stmt, nil)
+        guard prepared == SQLITE_OK, let stmt else { throw Self.sqliteError(db, code: prepared) }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_text(stmt, 1, projectID.uuidString, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+        var step = sqlite3_step(stmt)
+        while step == SQLITE_ROW {
+            output.append(try Self.manifestRow(stmt))
+            step = sqlite3_step(stmt)
+        }
+        guard step == SQLITE_DONE else { throw Self.sqliteError(db, code: step) }
+        return output
+    }
 
     private func audit(_ db: OpaquePointer, projectID: UUID, runID: UUID?, old: WorkflowStage?, new: WorkflowStage?, reason: String, actor: WorkflowActorKind,
                        oldRun: WorkflowRunStatus? = nil, newRun: WorkflowRunStatus? = nil) throws {

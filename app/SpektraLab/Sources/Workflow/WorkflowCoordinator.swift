@@ -61,6 +61,12 @@ actor WorkflowCoordinator {
         activeProjects.remove(run.projectID)
     }
 
+    func failRun(runID: UUID, kind: WorkflowFailureKind, reason: String) async throws {
+        guard let run = try await store.run(id: runID) else { throw WorkflowError.notFound(runID.uuidString) }
+        _ = try await store.setRun(runID, to: .failed, failure: kind, reason: reason)
+        activeProjects.remove(run.projectID)
+    }
+
     func retryAll(runID: UUID) async throws -> WorkflowRun {
         guard let run = try await store.run(id: runID) else { throw WorkflowError.notFound(runID.uuidString) }
         return try await retry(run, failedOnly: false)
@@ -85,4 +91,6 @@ actor WorkflowCoordinator {
     }
 
     func status(runID: UUID) async throws -> WorkflowRun { guard let run = try await store.run(id: runID) else { throw WorkflowError.notFound(runID.uuidString) }; return run }
+
+    func release(projectID: UUID) { activeProjects.remove(projectID) }
 }

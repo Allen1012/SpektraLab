@@ -55,6 +55,11 @@ final class WorkflowService {
         return try await store.project(id)
     }
 
+    func items(projectID: UUID) async throws -> [WorkflowItem] {
+        try await ensureRecovered()
+        return try await store.items(projectID: projectID)
+    }
+
     func projects() async throws -> [WorkflowProject] {
         try await ensureRecovered()
         return try await store.projects()
@@ -104,6 +109,29 @@ final class WorkflowService {
     func finish(runID: UUID) async throws -> WorkflowRun {
         try await ensureRecovered()
         return try await coordinator.finish(runID: runID)
+    }
+
+    func fail(runID: UUID, kind: WorkflowFailureKind, reason: String) async throws {
+        try await ensureRecovered()
+        try await coordinator.failRun(runID: runID, kind: kind, reason: reason)
+    }
+
+    func save(_ manifest: DeliveryManifest) async throws {
+        try await ensureRecovered()
+        try await store.save(manifest)
+    }
+
+    func finalizeDelivery(_ manifest: DeliveryManifest, expectedProjectVersion: Int) async throws -> WorkflowProject {
+        try await ensureRecovered()
+        let result = try await store.finalizeDelivery(manifest, expectedProjectVersion: expectedProjectVersion,
+                                                      reason: L(shown: "delivery manifest saved"))
+        await coordinator.release(projectID: result.0.id)
+        return result.0
+    }
+
+    func manifests(projectID: UUID) async throws -> [DeliveryManifest] {
+        try await ensureRecovered()
+        return try await store.manifests(projectID: projectID)
     }
 
     func retryAll(runID: UUID) async throws -> WorkflowRun {
