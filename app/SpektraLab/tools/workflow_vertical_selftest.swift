@@ -99,6 +99,7 @@ struct WorkflowVerticalSelfTest {
                          "selection confirmation is audited as a user action")
 
             let presetID = UUID()
+            try await assignPreset(presetID, to: project, workflow: workflow)
             project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
             check.expect(project.stage == .exportReview, "approved combination reaches export review")
             check.expect(adapter.appliedReferences == photos.map(\.reference) && adapter.appliedSnapshot == adapter.combinationData,
@@ -149,7 +150,18 @@ struct WorkflowVerticalSelfTest {
                          "food project uses its isolated product rule version")
             _ = try await workflow.acceptCullingSuggestions(projectID: project.id)
             project = try await vertical.confirmSelection(projectID: project.id)
-            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
+            let foodPreset = UUID()
+            try await workflow.setCombinationScope(presetID: foodPreset, projectKind: .event, productKind: nil)
+            do {
+                _ = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: foodPreset)
+                check.expect(false, "event combination is rejected by a food project")
+            } catch WorkflowError.notFound {
+                let unchanged = try await workflow.project(project.id)
+                check.expect(unchanged?.stage == .selectionConfirmed,
+                             "event combination is rejected by a food project")
+            } catch { check.failure("food combination scope isolation", error) }
+            try await assignPreset(foodPreset, to: project, workflow: workflow)
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: foodPreset)
             let manifest = try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root)
             let delivered = try await workflow.project(project.id)
             check.expect(project.stage == .exportReview && manifest.failures.isEmpty
@@ -180,7 +192,9 @@ struct WorkflowVerticalSelfTest {
             }
             project = try await vertical.confirmSelection(projectID: project.id)
             check.expect(project.confirmedPhotoReferences == ["keep"], "selection confirmation freezes only kept photographs")
-            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
+            let scopedPreset = UUID()
+            try await assignPreset(scopedPreset, to: project, workflow: workflow)
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: scopedPreset)
             check.expect(adapter.appliedReferences == ["keep"], "rejected photograph is excluded from combination application")
             _ = try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root)
             check.expect(adapter.exportedReferences == ["keep"], "rejected photograph is excluded from export")
@@ -236,6 +250,7 @@ struct WorkflowVerticalSelfTest {
             }
             project = try await prepareSelection(project: project, workflow: workflow, vertical: vertical)
             let presetID = UUID()
+            try await assignPreset(presetID, to: project, workflow: workflow)
             await workflow.store.injectFailure(.audit)
             do {
                 _ = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: presetID)
@@ -318,6 +333,7 @@ struct WorkflowVerticalSelfTest {
             var concurrent = try await vertical.createEventProject(title: "Concurrent Edit", sourceID: "catalog", photos: photos)
             concurrent = try await prepareSelection(project: concurrent, workflow: workflow, vertical: vertical)
             let concurrentPreset = UUID()
+            try await assignPreset(concurrentPreset, to: concurrent, workflow: workflow)
             adapter.waitForApplyCancellation = true
             let firstEdit = Task { try await vertical.approveAndApplyCombination(projectID: concurrent.id, presetID: concurrentPreset) }
             for _ in 0..<100 {
@@ -341,7 +357,9 @@ struct WorkflowVerticalSelfTest {
 
             var project = try await vertical.createEventProject(title: "Cancellation", sourceID: "catalog", photos: photos)
             project = try await prepareSelection(project: project, workflow: workflow, vertical: vertical)
-            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
+            let cancellationPreset = UUID()
+            try await assignPreset(cancellationPreset, to: project, workflow: workflow)
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: cancellationPreset)
             adapter.waitForCancellation = true
             let task = Task { try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root) }
             for _ in 0..<100 {
@@ -371,6 +389,13 @@ struct WorkflowVerticalSelfTest {
             } catch { check.failure("manifest project/run ownership", error) }
             try await workflow.cancel(runID: otherRun.id)
         } catch { check.failure("vertical cancellation and manifest ownership", error) }
+    }
+
+    @MainActor
+    private static func assignPreset(_ id: UUID, to project: WorkflowProject,
+                                     workflow: WorkflowService) async throws {
+        try await workflow.setCombinationScope(presetID: id, projectKind: project.kind,
+                                               productKind: project.productKind)
     }
 
     @MainActor

@@ -68,9 +68,10 @@ private struct V1Fixture {
                          "schema v1 audit survives migration")
             check.expect(oldAudits.first?.oldRunStatus == nil && oldAudits.first?.newRunStatus == nil,
                          "new audit status columns are null for legacy rows")
-            check.expect(try databaseVersion(at: url) == 3, "schema v1 migrates to user_version 3")
-            check.expect(try columnCount(at: url, table: "workflow_culling", column: "item_id") == 1,
-                         "schema v3 adds the culling persistence table")
+            check.expect(try databaseVersion(at: url) == 4, "schema v1 migrates to user_version 4")
+            check.expect(try columnCount(at: url, table: "workflow_culling", column: "item_id") == 1
+                         && columnCount(at: url, table: "workflow_combination_scope", column: "preset_id") == 1,
+                         "schema v4 adds culling and combination-scope tables")
             check.expect(try columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 1
                          && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
                          "migration adds each audit status column once")
@@ -83,10 +84,10 @@ private struct V1Fixture {
             let reopened = WorkflowStore(url: url)
             check.expect(try await reopened.project(fixture.project.id)?.stage == .cullingReady,
                          "second open reads migrated data without repeating migration")
-            check.expect(try databaseVersion(at: url) == 3
+            check.expect(try databaseVersion(at: url) == 4
                          && columnCount(at: url, table: "workflow_audit", column: "old_run_status") == 1
                          && columnCount(at: url, table: "workflow_audit", column: "new_run_status") == 1,
-                         "second open keeps user_version 3 and does not duplicate columns")
+                         "second open keeps user_version 4 and does not duplicate columns")
         } catch { check.failure("schema v1 migration", error) }
     }
 
@@ -102,10 +103,11 @@ private struct V1Fixture {
             let migratedCheckpoint = try await store.latestCheckpoint(runID: fixture.run.id)
             check.expect(migratedProject == fixture.project && migratedItems == [fixture.item]
                          && migratedRun == fixture.run && migratedCheckpoint == fixture.checkpoint,
-                         "schema v2 records survive migration to v3")
-            check.expect(try databaseVersion(at: url) == 3
-                         && columnCount(at: url, table: "workflow_culling", column: "item_id") == 1,
-                         "schema v2 migrates to v3 and adds culling table")
+                         "schema v2 records survive migration to v4")
+            check.expect(try databaseVersion(at: url) == 4
+                         && columnCount(at: url, table: "workflow_culling", column: "item_id") == 1
+                         && columnCount(at: url, table: "workflow_combination_scope", column: "preset_id") == 1,
+                         "schema v2 migrates to v4 and adds workflow extension tables")
         } catch { check.failure("schema v2 migration", error) }
 
         let rollbackURL = root.appendingPathComponent("migration-v2-rollback.sqlite")
@@ -121,12 +123,13 @@ private struct V1Fixture {
             } catch { check.failure("schema v2 migration fault", error) }
             check.expect(try databaseVersion(at: rollbackURL) == 2
                          && columnCount(at: rollbackURL, table: "workflow_culling", column: "item_id") == 0
+                         && columnCount(at: rollbackURL, table: "workflow_combination_scope", column: "preset_id") == 0
                          && legacyRowsReadable(at: rollbackURL, fixture: fixture),
                          "schema v2 migration failure rolls back table, version and old data")
             let retry = WorkflowStore(url: rollbackURL)
             let retriedProject = try await retry.project(fixture.project.id)
             let retriedVersion = try databaseVersion(at: rollbackURL)
-            check.expect(retriedProject == fixture.project && retriedVersion == 3,
+            check.expect(retriedProject == fixture.project && retriedVersion == 4,
                          "schema v2 migration succeeds after rollback")
         } catch { check.failure("schema v2 migration rollback", error) }
     }
@@ -165,7 +168,7 @@ private struct V1Fixture {
                              && migratedCheckpoint == fixture.checkpoint
                              && migratedAudits.count == 1,
                              "\(point.rawValue) normal retry migrates and reads all legacy data")
-                check.expect(try databaseVersion(at: url) == 3, "\(point.rawValue) normal retry reaches user_version 3")
+                check.expect(try databaseVersion(at: url) == 4, "\(point.rawValue) normal retry reaches user_version 4")
             } catch { check.failure("\(point.rawValue) migration rollback", error) }
         }
     }

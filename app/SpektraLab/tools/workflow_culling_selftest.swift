@@ -140,14 +140,16 @@ struct WorkflowCullingSelfTest {
             let productItems = productPhotos.map { WorkflowItem(projectID: product.id, photo: $0) }
             let records = try WorkflowProductCullingRules.analyze(project: product, items: productItems)
             let groups = Dictionary(grouping: records, by: \.groupKey)
-            check.expect(groups.count == 2 && groups.values.allSatisfy({ $0.contains { $0.suggestion == .keep } }),
-                         "product code creates two groups with a representative in each")
+            check.expect(groups.count == 2, "product code creates two explicit product groups")
+            let p1Group = groups.values.first { $0.contains { $0.itemID == productItems[0].id } } ?? []
+            check.expect(p1Group.contains { $0.suggestion == .keep }, "healthy product group has a keep representative")
             let highlight = records.first { $0.itemID == productItems[1].id }
             check.expect(highlight?.suggestion == .suggestReject && highlight?.reasons.contains(.highlightRisk) == true,
                          "product highlight risk is explainable")
             let food = records.first { $0.itemID == productItems[2].id }
-            check.expect(food?.reasons.contains(.foodColourRisk) == true && food?.reasons.contains(.foodTextureRisk) == true,
-                         "food template adds independent colour and texture checks")
+            check.expect(food?.suggestion == .review && food?.reasons.contains(.foodColourRisk) == true
+                         && food?.reasons.contains(.foodTextureRisk) == true,
+                         "food risk representative requires review with independent colour and texture reasons")
             check.expect(records.allSatisfy { $0.ruleVersion == "product-v1-food" },
                          "product subtype is frozen in the rule version")
 
@@ -157,6 +159,34 @@ struct WorkflowCullingSelfTest {
             let stillRecords = try WorkflowProductCullingRules.analyze(project: still, items: stillItems)
             check.expect(stillRecords.allSatisfy { !$0.reasons.contains(.foodColourRisk) && !$0.reasons.contains(.foodTextureRisk) },
                          "creative still-life template never applies food-only reasons")
+
+            let fallbackPhotos = [
+                WorkflowPhotoSnapshot(reference: "one", sourceFingerprint: "/shoot/a/IMG_0001.NEF",
+                                      metadata: ["fileName": "IMG_0001.NEF", "parentFolder": "/shoot/a"]),
+                WorkflowPhotoSnapshot(reference: "two", sourceFingerprint: "/shoot/a/IMG_0002.NEF",
+                                      metadata: ["fileName": "IMG_0002.NEF", "parentFolder": "/shoot/a", "productCode": "   "]),
+                WorkflowPhotoSnapshot(reference: "three", sourceFingerprint: "/other/a/IMG_0001.NEF",
+                                      metadata: ["fileName": "IMG_0001.NEF", "parentFolder": "/other/a"])
+            ]
+            let fallbackProject = WorkflowProject(title: "Fallback", kind: .product, productKind: .standardProduct,
+                                                  sourceID: "catalog", photoSnapshot: fallbackPhotos)
+            let fallbackItems = fallbackPhotos.map { WorkflowItem(projectID: fallbackProject.id, photo: $0) }
+            let fallback = try WorkflowProductCullingRules.analyze(project: fallbackProject, items: fallbackItems)
+            check.expect(Set(fallback.map(\.groupKey)).count == 3,
+                         "generic IMG names and equal leaf folders do not imply one product")
+            check.expect(fallback.allSatisfy { $0.reasons.contains(.missingProductCode) },
+                         "missing and blank product codes are explained")
+            var folderPhotos = fallbackPhotos
+            for index in folderPhotos.indices {
+                folderPhotos[index].metadata["parentFolder"] = "/shoot/a"
+                folderPhotos[index].metadata["groupByFolder"] = "true"
+            }
+            let folderProject = WorkflowProject(title: "Folder", kind: .product, productKind: .standardProduct,
+                                                sourceID: "catalog", photoSnapshot: folderPhotos)
+            let folderItems = folderPhotos.map { WorkflowItem(projectID: folderProject.id, photo: $0) }
+            let folderGrouped = try WorkflowProductCullingRules.analyze(project: folderProject, items: folderItems)
+            check.expect(Set(folderGrouped.map(\.groupKey)).count == 1,
+                         "explicit folder grouping uses the full standardized folder path")
         } catch {
             print("  FAILED: product culling rules threw \(error)")
             check.failed += 1
