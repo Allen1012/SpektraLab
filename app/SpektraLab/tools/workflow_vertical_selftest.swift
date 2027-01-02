@@ -15,13 +15,19 @@ private final class FakeVerticalAdapter: WorkflowVerticalAdapter {
                                               files: ["/delivery/a.jpg", "/delivery/b.jpg"], failures: [])
     var applyError: Error?
     var exportError: Error?
+    var waitForApplyCancellation = false
+    var applyCalls = 0
     var waitForCancellation = false
 
     func combinationSnapshot(presetID: UUID) throws -> Data { combinationData }
     func exportRecipeSnapshot(recipeID: UUID) throws -> Data { recipeData }
 
     func applyCombination(photoReferences: [String], snapshot: Data) async throws {
+        applyCalls += 1
         if let applyError { throw applyError }
+        if waitForApplyCancellation {
+            while true { try await Task.sleep(for: .seconds(1)) }
+        }
         appliedReferences = photoReferences
         appliedSnapshot = snapshot
     }
@@ -104,9 +110,10 @@ struct WorkflowVerticalSelfTest {
             check.expect(adapter.exportedReferences == photos.map(\.reference)
                          && adapter.exportedSnapshot == adapter.recipeData && adapter.exportedFolder == folder,
                          "adapter receives the approved recipe snapshot, folder and frozen photo scope")
+            let manifestObject = (try? JSONSerialization.jsonObject(with: manifest.outputSnapshot)) as? [String: Any]
             check.expect(manifest.files == adapter.exportResult.files && manifest.failures.isEmpty
-                         && manifest.outputSnapshot == adapter.recipeData,
-                         "delivery manifest records successful files and the approved recipe snapshot")
+                         && manifestObject?["destinationPath"] as? String == folder.standardizedFileURL.path,
+                         "delivery manifest records successful files and the approved destination snapshot")
             check.expect(try await workflow.project(project.id)?.stage == .delivered,
                          "project is delivered only after its manifest is saved")
             check.expect(try await vertical.deliveries(projectID: project.id) == [manifest],
@@ -185,13 +192,14 @@ struct WorkflowVerticalSelfTest {
 
             adapter.exportResult = WorkflowDeliveryResult(outputSnapshot: adapter.recipeData,
                                                           files: ["/delivery/a-2.jpg", "/delivery/b.jpg"], failures: [])
-            let completed = try await vertical.approveExport(projectID: project.id, recipeID: recipeID, folder: root)
+            let retryFolder = root.appendingPathComponent("retry-destination", isDirectory: true)
+            let completed = try await vertical.approveExport(projectID: project.id, recipeID: recipeID, folder: retryFolder)
             let deliveredProject = try await workflow.project(project.id)
             check.expect(completed.failures.isEmpty && deliveredProject?.stage == .delivered,
                          "same public entry retries failed export and reaches delivered")
             let attempts = try await vertical.deliveries(projectID: project.id)
-            check.expect(attempts.count == 2,
-                         "retry preserves partial attempt and final delivery manifests")
+            check.expect(attempts.count == 2 && attempts[0].runID != attempts[1].runID,
+                         "changing destination preserves the first attempt and creates a new run")
         } catch { check.failure("vertical confirmation and failure boundaries", error) }
     }
 
@@ -206,6 +214,31 @@ struct WorkflowVerticalSelfTest {
                 WorkflowPhotoSnapshot(reference: "photo-a", sourceFingerprint: "sha-a"),
                 WorkflowPhotoSnapshot(reference: "photo-b", sourceFingerprint: "sha-b")
             ]
+
+            var concurrent = try await vertical.createEventProject(title: "Concurrent Edit", sourceID: "catalog", photos: photos)
+            concurrent = try await vertical.confirmSelection(projectID: concurrent.id)
+            let concurrentPreset = UUID()
+            adapter.waitForApplyCancellation = true
+            let firstEdit = Task { try await vertical.approveAndApplyCombination(projectID: concurrent.id, presetID: concurrentPreset) }
+            for _ in 0..<100 {
+                if try await workflow.project(concurrent.id)?.stage == .batchProcessing { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            do {
+                _ = try await vertical.approveAndApplyCombination(projectID: concurrent.id, presetID: concurrentPreset)
+                check.expect(false, "running combination rejects a second executor")
+            } catch WorkflowError.projectBusy {
+                check.expect(adapter.applyCalls == 1, "running combination rejects a second executor")
+            } catch { check.failure("combination execution ownership", error) }
+            firstEdit.cancel()
+            do { _ = try await firstEdit.value; check.expect(false, "cancelled combination reports cancellation") }
+            catch is CancellationError { check.expect(true, "cancelled combination reports cancellation") }
+            catch { check.failure("cancelled combination result", error) }
+            let concurrentAudits = try await workflow.audits(projectID: concurrent.id)
+            check.expect(concurrentAudits.contains { $0.newRunStatus == .cancelled },
+                         "cancelled combination persists a cancelled run")
+            adapter.waitForApplyCancellation = false
+
             var project = try await vertical.createEventProject(title: "Cancellation", sourceID: "catalog", photos: photos)
             project = try await vertical.confirmSelection(projectID: project.id)
             project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())

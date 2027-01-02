@@ -228,8 +228,13 @@ private struct V1Fixture {
             let project = try await service.createProject(title: "Service", kind: .event, sourceID: "catalog",
                                                           photos: [WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")])
             let first = try await service.startTestRun(projectID: project.id, operation: "test", input: Data("input".utf8), idempotencyKey: "same")
-            let replay = try await service.startTestRun(projectID: project.id, operation: "test", input: Data("input".utf8), idempotencyKey: "same")
-            check.expect(first.id == replay.id && replay.status == .running, "service start is idempotent for an identical replay")
+            do {
+                _ = try await service.startTestRun(projectID: project.id, operation: "test", input: Data("input".utf8), idempotencyKey: "same")
+                check.expect(false, "service rejects a second executor for an identical running request")
+            } catch WorkflowError.projectBusy {
+                check.expect(first.status == .running, "service rejects a second executor for an identical running request")
+            } catch { check.failure("service running execution ownership", error) }
+            try await service.cancel(runID: first.id)
         } catch { check.failure("service idempotency", error) }
 
         do {
