@@ -17,10 +17,13 @@ struct MacWorkflowSheet: View {
     @State private var presetID: UUID?
     @State private var recipeID: UUID?
     @State private var folder: URL?
+    private enum OperationKind { case ordinary, atomicEdit, export }
+
     @State private var manifests: [DeliveryManifest] = []
     @State private var existingProjects: [WorkflowProject] = []
     @State private var busy = false
     @State private var error: String?
+    @State private var operationKind: OperationKind?
     @State private var operationTask: Task<Void, Never>?
 
     private var vertical: WorkflowVerticalService { model.workflowVertical }
@@ -37,15 +40,18 @@ struct MacWorkflowSheet: View {
             .navigationTitle(Text(L(shown: "Workflow Project")))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    if busy {
+                    if busy, operationKind == .export {
                         Button(L(shown: "Stop"), role: .destructive) { operationTask?.cancel() }
+                    } else if busy {
+                        Button(L(shown: "Working…")) {}.disabled(true)
                     } else {
                         Button(L("Cancel")) { dismiss() }
                     }
                 }
             }
+            .interactiveDismissDisabled(busy)
             .task { await loadExistingProjects() }
-            .onDisappear { operationTask?.cancel() }
+            .onDisappear { if operationKind == .export { operationTask?.cancel() } }
         }
     }
 
@@ -98,7 +104,7 @@ struct MacWorkflowSheet: View {
                 ForEach(model.presets.presets) { preset in Text(preset.name).tag(Optional(preset.id)) }
             }
             Button(value.stage == .batchProcessing ? L(shown: "Retry Combination") : L(shown: "Apply Combination")) {
-                perform(applyCombination)
+                perform(.atomicEdit, applyCombination)
             }
             .buttonStyle(.borderedProminent)
             .disabled(busy || presetID == nil)
@@ -114,7 +120,7 @@ struct MacWorkflowSheet: View {
                 Text(folder?.path ?? L(shown: "No folder selected"))
                     .lineLimit(1).truncationMode(.middle).font(.caption)
             }
-            Button(value.stage == .exporting ? L(shown: "Retry Export") : L("Export")) { perform(exportProject) }
+            Button(value.stage == .exporting ? L(shown: "Retry Export") : L("Export")) { perform(.export, exportProject) }
                 .buttonStyle(.borderedProminent)
                 .disabled(busy || recipeID == nil || folder == nil)
             if !manifests.isEmpty { deliveryList }
@@ -149,11 +155,16 @@ struct MacWorkflowSheet: View {
     }
 
     private func perform(_ operation: @escaping @MainActor () async throws -> Void) {
+        perform(.ordinary, operation)
+    }
+
+    private func perform(_ kind: OperationKind, _ operation: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         busy = true
+        operationKind = kind
         error = nil
         operationTask = Task { @MainActor in
-            defer { busy = false; operationTask = nil }
+            defer { busy = false; operationKind = nil; operationTask = nil }
             do { try await operation() }
             catch is CancellationError { error = L(shown: "Cancelled") }
             catch { self.error = error.localizedDescription }

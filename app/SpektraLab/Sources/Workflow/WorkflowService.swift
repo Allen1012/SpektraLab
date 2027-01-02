@@ -87,8 +87,10 @@ final class WorkflowService {
             return try await coordinator.start(runID: run.id)
         case .failed, .cancelled, .interrupted:
             return try await coordinator.retryAll(runID: run.id)
-        case .running, .awaitingApproval, .paused, .completed:
-            return run
+        case .running:
+            throw WorkflowError.projectBusy(run.projectID)
+        case .awaitingApproval, .paused, .completed:
+            throw WorkflowError.invalidRunTransition(from: run.status, to: .running)
         }
     }
 

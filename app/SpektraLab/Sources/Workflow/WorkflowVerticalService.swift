@@ -16,6 +16,12 @@ private struct WorkflowVerticalCommandSnapshot: Codable, Equatable, Sendable {
     var settingsSnapshot: Data
 }
 
+private struct WorkflowExportCommandSnapshot: Codable, Equatable, Sendable {
+    var photoReferences: [String]
+    var recipeSnapshot: Data
+    var destinationPath: String
+}
+
 @MainActor
 protocol WorkflowVerticalAdapter: AnyObject {
     /// Resolves the current saved combination before any workflow transition suspends.
@@ -108,11 +114,16 @@ final class WorkflowVerticalService {
         let run = try await workflow.startTestRun(projectID: project.id, operation: "apply-combination",
                                                   input: input, idempotencyKey: "apply-combination-\(Self.fingerprint(input))")
         do {
+            try Task.checkCancellation()
+            // LibraryBatch.apply is one history transaction. Once it starts, this batch lets that atomic step finish.
             try await adapter.applyCombination(photoReferences: references, snapshot: settingsSnapshot)
             for item in try await workflow.items(projectID: project.id) where item.state != .completed {
                 try await workflow.complete(runID: run.id, itemID: item.id, expectedVersion: item.version)
             }
             _ = try await workflow.finish(runID: run.id)
+        } catch is CancellationError {
+            try? await workflow.cancel(runID: run.id)
+            throw CancellationError()
         } catch {
             try? await workflow.fail(runID: run.id, kind: .stepFailed, reason: L(shown: "batch edit failed"))
             throw error
@@ -134,7 +145,9 @@ final class WorkflowVerticalService {
         }
         let references = project.photoSnapshot.map(\.reference)
         let recipeSnapshot = try adapter.exportRecipeSnapshot(recipeID: recipeID)
-        let command = WorkflowVerticalCommandSnapshot(photoReferences: references, settingsSnapshot: recipeSnapshot)
+        let command = WorkflowExportCommandSnapshot(photoReferences: references,
+                                                    recipeSnapshot: recipeSnapshot,
+                                                    destinationPath: folder.standardizedFileURL.path)
         let input = try JSONEncoder().encode(command)
         if project.stage == .exportReview {
             project = try await workflow.transition(projectID: project.id, expectedVersion: project.version,
@@ -146,7 +159,7 @@ final class WorkflowVerticalService {
             let result = try await adapter.export(photoReferences: references,
                                                   recipeSnapshot: recipeSnapshot, folder: folder)
             let manifest = DeliveryManifest(id: UUID(), projectID: project.id, runID: run.id,
-                                            outputSnapshot: recipeSnapshot, files: result.files,
+                                            outputSnapshot: input, files: result.files,
                                             failures: result.failures, createdAt: Date())
             guard result.failures.isEmpty else {
                 try await workflow.save(manifest)
