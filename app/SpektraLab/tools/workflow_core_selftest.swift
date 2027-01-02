@@ -232,6 +232,26 @@ private struct V1Fixture {
             check.expect(first.id == replay.id && replay.status == .running, "service start is idempotent for an identical replay")
         } catch { check.failure("service idempotency", error) }
 
+        do {
+            let serviceURL = root.appendingPathComponent("service-retry-states.sqlite")
+            let service = WorkflowService(url: serviceURL)
+            let photo = WorkflowPhotoSnapshot(reference: "source/a", sourceFingerprint: "sha-a")
+            let project = try await service.createProject(title: "Service Retry", kind: .event, sourceID: "catalog", photos: [photo])
+            let cancelled = try await service.startTestRun(projectID: project.id, operation: "cancelled", input: Data("same".utf8), idempotencyKey: "cancelled")
+            try await service.cancel(runID: cancelled.id)
+            let retriedCancelled = try await service.startTestRun(projectID: project.id, operation: "cancelled", input: Data("same".utf8), idempotencyKey: "cancelled")
+            check.expect(retriedCancelled.id == cancelled.id && retriedCancelled.status == .running,
+                         "service retries an identical cancelled run")
+            try await service.cancel(runID: retriedCancelled.id)
+
+            let interrupted = try await service.startTestRun(projectID: project.id, operation: "interrupted", input: Data("same".utf8), idempotencyKey: "interrupted")
+            let relaunched = WorkflowService(url: serviceURL)
+            let retriedInterrupted = try await relaunched.startTestRun(projectID: project.id, operation: "interrupted", input: Data("same".utf8), idempotencyKey: "interrupted")
+            check.expect(retriedInterrupted.id == interrupted.id && retriedInterrupted.status == .running,
+                         "service retries an identical interrupted run after launch recovery")
+            try await relaunched.cancel(runID: retriedInterrupted.id)
+        } catch { check.failure("service cancelled and interrupted retry", error) }
+
         let exclusionURL = root.appendingPathComponent("retry-exclusion.sqlite")
         do {
             let store = WorkflowStore(url: exclusionURL)

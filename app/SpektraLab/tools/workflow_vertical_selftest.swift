@@ -15,6 +15,7 @@ private final class FakeVerticalAdapter: WorkflowVerticalAdapter {
                                               files: ["/delivery/a.jpg", "/delivery/b.jpg"], failures: [])
     var applyError: Error?
     var exportError: Error?
+    var waitForCancellation = false
 
     func combinationSnapshot(presetID: UUID) throws -> Data { combinationData }
     func exportRecipeSnapshot(recipeID: UUID) throws -> Data { recipeData }
@@ -27,6 +28,9 @@ private final class FakeVerticalAdapter: WorkflowVerticalAdapter {
 
     func export(photoReferences: [String], recipeSnapshot: Data, folder: URL) async throws -> WorkflowDeliveryResult {
         if let exportError { throw exportError }
+        if waitForCancellation {
+            while true { try await Task.sleep(for: .seconds(1)) }
+        }
         exportedReferences = photoReferences
         exportedSnapshot = recipeSnapshot
         exportedFolder = folder
@@ -60,6 +64,7 @@ struct WorkflowVerticalSelfTest {
         var check = VerticalCheck()
         await checkHappyPath(root: root, check: &check)
         await checkConfirmationAndFailureBoundaries(root: root, check: &check)
+        await checkCancellationAndManifestOwnership(root: root, check: &check)
         print("workflow vertical checks: \(check.passed) passed, \(check.failed) failed")
         exit(check.failed == 0 ? 0 : 1)
     }
@@ -188,5 +193,50 @@ struct WorkflowVerticalSelfTest {
             check.expect(attempts.count == 2,
                          "retry preserves partial attempt and final delivery manifests")
         } catch { check.failure("vertical confirmation and failure boundaries", error) }
+    }
+
+    @MainActor
+    private static func checkCancellationAndManifestOwnership(root: URL, check: inout VerticalCheck) async {
+        let url = root.appendingPathComponent("cancellation.sqlite")
+        do {
+            let workflow = WorkflowService(url: url)
+            let adapter = FakeVerticalAdapter()
+            let vertical = WorkflowVerticalService(workflow: workflow, adapter: adapter)
+            let photos = [
+                WorkflowPhotoSnapshot(reference: "photo-a", sourceFingerprint: "sha-a"),
+                WorkflowPhotoSnapshot(reference: "photo-b", sourceFingerprint: "sha-b")
+            ]
+            var project = try await vertical.createEventProject(title: "Cancellation", sourceID: "catalog", photos: photos)
+            project = try await vertical.confirmSelection(projectID: project.id)
+            project = try await vertical.approveAndApplyCombination(projectID: project.id, presetID: UUID())
+            adapter.waitForCancellation = true
+            let task = Task { try await vertical.approveExport(projectID: project.id, recipeID: UUID(), folder: root) }
+            for _ in 0..<100 {
+                if try await workflow.project(project.id)?.stage == .exporting { break }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            task.cancel()
+            do {
+                _ = try await task.value
+                check.expect(false, "cancelled export reports cancellation")
+            } catch is CancellationError {
+                check.expect(true, "cancelled export reports cancellation")
+            } catch { check.failure("cancelled export result", error) }
+            let audits = try await workflow.audits(projectID: project.id)
+            check.expect(audits.contains { $0.oldRunStatus == .running && $0.newRunStatus == .cancelled },
+                         "cancelled export persists a structured cancelled run")
+
+            let other = try await workflow.createProject(title: "Other", kind: .event, sourceID: "catalog", photos: photos)
+            let otherRun = try await workflow.startTestRun(projectID: other.id, operation: "other", input: Data(), idempotencyKey: "other")
+            let crossed = DeliveryManifest(id: UUID(), projectID: project.id, runID: otherRun.id,
+                                           outputSnapshot: Data(), files: [], failures: [], createdAt: Date())
+            do {
+                try await workflow.save(crossed)
+                check.expect(false, "manifest rejects a run owned by another project")
+            } catch WorkflowError.corruptDatabase {
+                check.expect(true, "manifest rejects a run owned by another project")
+            } catch { check.failure("manifest project/run ownership", error) }
+            try await workflow.cancel(runID: otherRun.id)
+        } catch { check.failure("vertical cancellation and manifest ownership", error) }
     }
 }
